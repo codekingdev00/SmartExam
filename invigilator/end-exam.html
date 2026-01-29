@@ -1,0 +1,1498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>End Exam - Time Out</title>
+  
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  
+  <!-- Firebase (will be cached when online) -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+  
+  <style>
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 16px 24px;
+      border-radius: 8px;
+      color: white;
+      font-weight: 500;
+      z-index: 1000;
+      animation: slideIn 0.3s ease;
+      max-width: 90%;
+    }
+    
+    .toast-success { background: #10b981; }
+    .toast-error { background: #ef4444; }
+    .toast-warning { background: #f59e0b; }
+    .toast-info { background: #3b82f6; }
+    
+    @keyframes slideIn {
+      from {
+        transform: translateX(100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+    
+    .loading-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(255, 255, 255, 0.9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    
+    .spinner {
+      border: 3px solid rgba(99, 102, 241, 0.3);
+      border-radius: 50%;
+      border-top: 3px solid #6366f1;
+      width: 40px;
+      height: 40px;
+      animation: spin 1s linear infinite;
+    }
+    
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    
+    .scan-animation {
+      animation: scanPulse 2s ease-in-out infinite;
+    }
+    
+    @keyframes scanPulse {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+      70% { box-shadow: 0 0 0 20px rgba(239, 68, 68, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+    
+    /* Offline indicator */
+    .offline-indicator {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      background: #f59e0b;
+      color: white;
+      text-align: center;
+      padding: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      z-index: 1001;
+      display: none;
+    }
+    
+    .offline-indicator.online {
+      background: #10b981;
+    }
+    
+    /* Local storage sync indicator */
+    .sync-indicator {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #3b82f6;
+      color: white;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      z-index: 1000;
+      display: none;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <!-- Online/Offline Indicator -->
+  <div id="offlineIndicator" class="offline-indicator">
+    <i class="fas fa-wifi-slash mr-2"></i>
+    <span>You are offline. Working with local data...</span>
+  </div>
+  
+  <!-- Sync Indicator -->
+  <div id="syncIndicator" class="sync-indicator">
+    <i class="fas fa-sync-alt mr-2 animate-spin"></i>
+    <span>Syncing data...</span>
+  </div>
+  
+  <!-- Toast Container -->
+  <div id="toastContainer"></div>
+  
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="spinner"></div>
+  </div>
+
+  <!-- Header -->
+  <header class="bg-white shadow">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex justify-between items-center py-4">
+        <div class="flex items-center">
+          <a href="profile.html" class="mr-4">
+            <i class="fas fa-arrow-left text-gray-600 hover:text-blue-600"></i>
+          </a>
+          <h1 class="text-xl font-bold text-gray-800">End Exam - Time Out</h1>
+        </div>
+        
+        <div class="flex items-center space-x-4">
+          <span class="text-sm text-gray-600" id="currentExamIndicator"></span>
+          <div class="relative">
+            <button onclick="toggleMenu()" class="flex items-center space-x-2 focus:outline-none">
+              <div class="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center overflow-hidden">
+                <i class="fas fa-user text-blue-600" id="headerProfileIcon"></i>
+                <img id="headerProfileImage" src="" alt="Profile" class="w-full h-full object-cover hidden">
+              </div>
+              <span class="text-sm font-medium text-gray-700 hidden md:inline" id="headerName">Loading...</span>
+              <i class="fas fa-chevron-down text-gray-400 text-xs"></i>
+            </button>
+            
+            <div id="userMenu" class="hidden absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg py-1 z-10">
+              <a href="profile.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-user-circle mr-2"></i>My Profile
+              </a>
+              <a href="scan.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-qrcode mr-2"></i>Scan Students
+              </a>
+              <a href="pair.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-link mr-2"></i>Pair Booklets
+              </a>
+              <a href="end-exam.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-sign-out-alt mr-2"></i>End Exam
+              </a>
+              <div class="border-t border-gray-100"></div>
+              <button onclick="logout()" class="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100">
+                <i class="fas fa-sign-out-alt mr-2"></i>Logout
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-6xl mx-auto py-8 px-4">
+    <!-- Exam Info Card -->
+    <div class="bg-gradient-to-r from-red-600 to-red-800 text-white rounded-xl p-6 mb-6">
+      <div class="flex flex-col md:flex-row justify-between items-start md:items-center">
+        <div>
+          <h2 class="text-xl font-bold" id="examCourseCode">Loading...</h2>
+          <p class="text-red-100 mt-1" id="examCourseTitle">Loading...</p>
+          <div class="flex items-center space-x-4 mt-3">
+            <span class="text-sm">
+              <i class="fas fa-calendar-alt mr-1"></i>
+              <span id="examDate">-</span>
+            </span>
+            <span class="text-sm">
+              <i class="fas fa-clock mr-1"></i>
+              <span id="examTime">-</span>
+            </span>
+            <span class="text-sm">
+              <i class="fas fa-building mr-1"></i>
+              <span id="examVenue">-</span>
+            </span>
+          </div>
+        </div>
+        <div class="mt-4 md:mt-0 text-center">
+          <div class="text-2xl font-bold" id="timeoutCount">0</div>
+          <div class="text-sm text-red-200">Students Timed Out</div>
+        </div>
+      </div>
+    </div>
+    
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Left Column: Scanning Interface -->
+      <div class="lg:col-span-2">
+        <div class="bg-white rounded-lg shadow overflow-hidden">
+          <div class="px-6 py-4 border-b bg-red-50">
+            <h2 class="text-lg font-semibold text-red-800">Scan Student Card for Time Out</h2>
+            <p class="text-sm text-red-600" id="offlineStatus">Recording locally...</p>
+          </div>
+          
+          <div class="p-6">
+            <!-- Scanning Area -->
+            <div class="text-center mb-8">
+              <div class="w-40 h-40 mx-auto mb-6 rounded-full border-4 border-dashed border-red-400 flex items-center justify-center scan-animation">
+                <i class="fas fa-sign-out-alt text-red-400 text-5xl"></i>
+              </div>
+              <p class="text-gray-600 mb-4">Scan student cards as they leave...</p>
+              
+              <!-- Manual Input -->
+              <div class="max-w-md mx-auto">
+                <label class="block text-sm font-medium text-gray-700 mb-2">
+                  Or enter card number manually:
+                </label>
+                <div class="flex">
+                  <input 
+                    type="text" 
+                    id="manualCardInput"
+                    class="flex-1 border border-gray-300 rounded-l-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500"
+                    placeholder="Enter card number (refId)"
+                    autocomplete="off"
+                  >
+                  <button 
+                    onclick="scanManualCard()"
+                    class="bg-red-600 hover:bg-red-700 text-white px-4 py-3 rounded-r-lg font-medium"
+                  >
+                    Scan
+                  </button>
+                </div>
+                <p class="text-xs text-gray-500 mt-2">
+                  Press Enter after typing or click Scan button
+                </p>
+              </div>
+            </div>
+            
+            <!-- Recent Time Outs -->
+            <div class="mt-8">
+              <div class="flex justify-between items-center mb-4">
+                <h3 class="font-medium text-gray-700">Recent Time Outs</h3>
+                <button onclick="syncLocalData()" class="text-xs bg-blue-100 hover:bg-blue-200 text-blue-700 px-3 py-1 rounded-full">
+                  <i class="fas fa-sync-alt mr-1"></i> Sync Now
+                </button>
+              </div>
+              <div id="recentTimeouts" class="space-y-3 max-h-64 overflow-y-auto">
+                <!-- Recent timeouts will appear here -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      
+      <!-- Right Column: Student Details -->
+      <div>
+        <div class="bg-white rounded-lg shadow overflow-hidden sticky top-6">
+          <div class="px-6 py-4 border-b bg-red-50">
+            <h2 class="text-lg font-semibold text-red-800">Student Details</h2>
+            <p class="text-sm text-red-600">Scanned student information</p>
+          </div>
+          
+          <div class="p-6">
+            <div id="studentDetails" class="text-center py-8">
+              <div class="w-20 h-20 rounded-full bg-gray-100 flex items-center justify-center mx-auto mb-4">
+                <i class="fas fa-user text-gray-400 text-3xl"></i>
+              </div>
+              <p class="text-gray-500">Scan a student card to view details</p>
+            </div>
+            
+            <!-- Actions -->
+            <div id="studentActions" class="hidden mt-6 space-y-3">
+              <button 
+                onclick="recordTimeOut()"
+                id="timeOutBtn"
+                class="w-full bg-red-600 hover:bg-red-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-sign-out-alt mr-2"></i>
+                Record Time Out
+              </button>
+              
+              <button 
+                onclick="checkTimeInStatus()"
+                class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-history mr-2"></i>
+                Check Time In Status
+              </button>
+              
+              <button 
+                onclick="viewStudentBooklet()"
+                class="w-full bg-green-600 hover:bg-green-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-book mr-2"></i>
+                View Booklet Info
+              </button>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Export Section -->
+        <div class="bg-white rounded-lg shadow overflow-hidden mt-6">
+          <div class="px-6 py-4 border-b">
+            <h2 class="text-lg font-semibold text-gray-800">Export Data</h2>
+          </div>
+          
+          <div class="p-6">
+            <div class="space-y-4">
+              <button 
+                onclick="exportLocalData()"
+                class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-download mr-2"></i>
+                Export Local Data
+              </button>
+              
+              <button 
+                onclick="viewLocalStorage()"
+                class="w-full bg-green-600 hover:bg-green-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-database mr-2"></i>
+                View Local Storage
+              </button>
+              
+              <button 
+                onclick="clearLocalData()"
+                class="w-full bg-red-600 hover:bg-red-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-trash mr-2"></i>
+                Clear Local Data
+              </button>
+              
+              <button 
+                onclick="endExamSession()"
+                class="w-full bg-yellow-600 hover:bg-yellow-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-flag-checkered mr-2"></i>
+                End Exam Session
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Local Storage Modal -->
+  <div id="storageModal" class="fixed inset-0 bg-black bg-opacity-50 hidden z-50">
+    <div class="fixed inset-0 flex items-center justify-center p-4">
+      <div class="bg-white rounded-lg w-full max-w-2xl max-h-[80vh] overflow-hidden">
+        <div class="px-6 py-4 border-b bg-gray-50 flex justify-between items-center">
+          <h3 class="text-lg font-semibold">Local Storage Data</h3>
+          <button onclick="closeStorageModal()" class="text-gray-500 hover:text-gray-700">
+            <i class="fas fa-times"></i>
+          </button>
+        </div>
+        <div class="p-6 overflow-y-auto max-h-[60vh]">
+          <div id="storageContent"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ==================== OFFLINE MODE FUNCTIONS ====================
+    
+    // Check online/offline status
+    function updateOnlineStatus() {
+      const indicator = document.getElementById('offlineIndicator');
+      const offlineStatus = document.querySelector('#offlineStatus');
+      
+      if (navigator.onLine) {
+        indicator.classList.remove('online');
+        indicator.style.display = 'none';
+        if (offlineStatus) {
+          offlineStatus.textContent = 'Recording to cloud...';
+          offlineStatus.className = 'text-sm text-green-600';
+        }
+      } else {
+        indicator.classList.remove('online');
+        indicator.style.display = 'block';
+        if (offlineStatus) {
+          offlineStatus.textContent = 'Working offline - data saved locally';
+          offlineStatus.className = 'text-sm text-yellow-600';
+        }
+      }
+    }
+    
+    // Initialize online status monitoring
+    window.addEventListener('online', updateOnlineStatus);
+    window.addEventListener('offline', updateOnlineStatus);
+    
+    // ==================== LOCAL STORAGE MANAGEMENT ====================
+    
+    // Local storage keys
+    const LOCAL_STORAGE_KEYS = {
+      ATTENDANCE: 'local_attendance',
+      PENDING_SYNC: 'pending_sync',
+      RECENT_SCANS: 'recent_scans',
+      EXAM_DATA: 'exam_data',
+      USER_DATA: 'user_data'
+    };
+    
+    // Save attendance record to local storage
+    function saveAttendanceToLocal(attendanceData) {
+      try {
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        const localAttendance = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ATTENDANCE)) || [];
+        
+        // Add to pending sync
+        pendingSync.push({
+          type: 'attendance',
+          data: attendanceData,
+          timestamp: Date.now(),
+          status: 'pending'
+        });
+        
+        // Add to local attendance records
+        localAttendance.push(attendanceData);
+        
+        // Save to local storage
+        localStorage.setItem(LOCAL_STORAGE_KEYS.PENDING_SYNC, JSON.stringify(pendingSync));
+        localStorage.setItem(LOCAL_STORAGE_KEYS.ATTENDANCE, JSON.stringify(localAttendance));
+        
+        // Save recent scan
+        saveRecentScan(attendanceData);
+        
+        return true;
+      } catch (error) {
+        console.error('Error saving to local storage:', error);
+        return false;
+      }
+    }
+    
+    // Save recent scan
+    function saveRecentScan(attendanceData) {
+      try {
+        const recentScans = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.RECENT_SCANS)) || [];
+        
+        const scan = {
+          id: attendanceData.id,
+          studentName: attendanceData.studentName,
+          studentRegNumber: attendanceData.studentRegNumber,
+          cardNumber: attendanceData.cardNumber,
+          attendanceType: attendanceData.attendanceType,
+          timestamp: attendanceData.timestamp,
+          formattedTime: attendanceData.formattedTime,
+          status: 'recorded'
+        };
+        
+        // Add to beginning of array
+        recentScans.unshift(scan);
+        
+        // Keep only last 20 scans
+        if (recentScans.length > 20) {
+          recentScans.pop();
+        }
+        
+        localStorage.setItem(LOCAL_STORAGE_KEYS.RECENT_SCANS, JSON.stringify(recentScans));
+        
+        // Update display
+        displayRecentScans();
+        
+      } catch (error) {
+        console.error('Error saving recent scan:', error);
+      }
+    }
+    
+    // Display recent scans
+    function displayRecentScans() {
+      try {
+        const recentScans = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.RECENT_SCANS)) || [];
+        const container = document.getElementById('recentTimeouts');
+        
+        if (recentScans.length === 0) {
+          container.innerHTML = `
+            <div class="text-center py-4 text-gray-500">
+              <p>No recent scans</p>
+            </div>
+          `;
+          return;
+        }
+        
+        let html = '';
+        recentScans.forEach(scan => {
+          const statusColor = scan.attendanceType === 'timeout' ? 'bg-red-100 text-red-800' :
+                            'bg-gray-100 text-gray-800';
+          
+          html += `
+            <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+              <div class="flex-1 min-w-0">
+                <div class="flex justify-between items-start">
+                  <div>
+                    <p class="font-medium text-gray-800 truncate">${scan.studentName}</p>
+                    <p class="text-xs text-gray-500">${scan.studentRegNumber}</p>
+                  </div>
+                  <span class="ml-2 px-2 py-1 text-xs rounded-full ${statusColor}">
+                    ${scan.attendanceType === 'timeout' ? 'Timed Out' : 'Time In'}
+                  </span>
+                </div>
+                <div class="flex items-center mt-1">
+                  <span class="text-xs text-gray-500 mr-3">
+                    <i class="fas fa-id-card mr-1"></i>${scan.cardNumber}
+                  </span>
+                  <span class="text-xs text-gray-500">
+                    <i class="fas fa-clock mr-1"></i>${scan.formattedTime}
+                  </span>
+                </div>
+              </div>
+            </div>
+          `;
+        });
+        
+        container.innerHTML = html;
+        
+      } catch (error) {
+        console.error('Error displaying recent scans:', error);
+      }
+    }
+    
+    // Sync local data to Firebase
+    async function syncLocalData() {
+      try {
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        
+        if (pendingSync.length === 0) {
+          showToast('No pending data to sync', 'info');
+          return;
+        }
+        
+        if (!navigator.onLine) {
+          showToast('You are offline. Cannot sync data.', 'error');
+          return;
+        }
+        
+        const syncIndicator = document.getElementById('syncIndicator');
+        syncIndicator.style.display = 'flex';
+        
+        let syncedCount = 0;
+        let failedCount = 0;
+        
+        for (const item of pendingSync) {
+          if (item.status === 'pending' && item.type === 'attendance') {
+            try {
+              // Save to Firebase
+              const attendanceData = item.data;
+              const courseCodeClean = attendanceData.courseCode.replace(/\s+/g, '_').toLowerCase();
+              const attendanceNode = `${courseCodeClean}_attendances`;
+              
+              await firebase.database().ref(`${attendanceNode}/${attendanceData.id}`).set(attendanceData);
+              
+              // Also save under student_attendances
+              await firebase.database().ref(`student_attendances/${attendanceData.studentId}/${attendanceData.id}`).set({
+                courseCode: attendanceData.courseCode,
+                attendanceType: attendanceData.attendanceType,
+                timestamp: attendanceData.timestamp,
+                examId: attendanceData.examId || '',
+                invigilatorName: attendanceData.invigilatorName,
+                academicYear: attendanceData.academicYear,
+                semester: attendanceData.semester
+              });
+              
+              // Update status
+              item.status = 'synced';
+              syncedCount++;
+              
+            } catch (error) {
+              console.error('Error syncing item:', error);
+              failedCount++;
+            }
+          }
+        }
+        
+        // Update pending sync list
+        const updatedPending = pendingSync.filter(item => item.status === 'pending');
+        localStorage.setItem(LOCAL_STORAGE_KEYS.PENDING_SYNC, JSON.stringify(updatedPending));
+        
+        syncIndicator.style.display = 'none';
+        
+        if (syncedCount > 0) {
+          showToast(`Successfully synced ${syncedCount} records to cloud`, 'success');
+        }
+        if (failedCount > 0) {
+          showToast(`Failed to sync ${failedCount} records`, 'warning');
+        }
+        
+      } catch (error) {
+        console.error('Error syncing data:', error);
+        showToast('Error syncing data: ' + error.message, 'error');
+      }
+    }
+    
+    // Get student from local cache
+    async function getStudentFromCache(cardNumber) {
+      try {
+        // Try to get from sessionStorage first (recent searches)
+        const cachedStudents = JSON.parse(sessionStorage.getItem('cached_students')) || {};
+        
+        if (cachedStudents[cardNumber]) {
+          console.log('Found student in session cache:', cardNumber);
+          return cachedStudents[cardNumber];
+        }
+        
+        // Try to get from Firebase if online
+        if (navigator.onLine) {
+          try {
+            const student = await window.getStudentByCardNumber(cardNumber);
+            if (student) {
+              // Cache it
+              cachedStudents[cardNumber] = student;
+              sessionStorage.setItem('cached_students', JSON.stringify(cachedStudents));
+              return student;
+            }
+          } catch (firebaseError) {
+            console.log('Firebase search failed, trying local storage...', firebaseError);
+          }
+        }
+        
+        // Check local storage (this would require pre-caching student data)
+        const cachedAllStudents = JSON.parse(localStorage.getItem('all_students_cache')) || [];
+        const student = cachedAllStudents.find(s => s.refId === cardNumber);
+        
+        if (student) {
+          console.log('Found student in local cache:', cardNumber);
+          return student;
+        }
+        
+        return null;
+        
+      } catch (error) {
+        console.error('Error getting student from cache:', error);
+        return null;
+      }
+    }
+    
+    // Export local data
+    function exportLocalData() {
+      try {
+        const localAttendance = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ATTENDANCE)) || [];
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        
+        if (localAttendance.length === 0) {
+          showToast('No local data to export', 'info');
+          return;
+        }
+        
+        // Filter only timeout records
+        const timeoutData = localAttendance.filter(record => record.attendanceType === 'timeout');
+        
+        if (timeoutData.length === 0) {
+          showToast('No time out records in local storage', 'info');
+          return;
+        }
+        
+        // Convert to CSV
+        const headers = ['Student Name', 'Registration Number', 'Level', 'Card Number', 
+                         'Time Out', 'Invigilator', 'Venue', 'Course Code', 'Synced'];
+        
+        const csvRows = [
+          headers.join(','),
+          ...timeoutData.map(row => {
+            const isSynced = pendingSync.some(item => 
+              item.type === 'attendance' && 
+              item.data.id === row.id && 
+              item.status === 'synced'
+            );
+            
+            return [
+              `"${row.studentName}"`,
+              row.studentRegNumber,
+              row.studentLevel,
+              row.cardNumber,
+              `"${row.formattedTime}"`,
+              `"${row.invigilatorName}"`,
+              `"${row.venue}"`,
+              `"${row.courseCode}"`,
+              isSynced ? 'Yes' : 'No'
+            ].join(',');
+          })
+        ];
+        
+        const csvString = csvRows.join('\n');
+        
+        // Create download link
+        const blob = new Blob([csvString], { type: 'text/csv' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `timeout_local_${Date.now()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+        
+        showToast(`Exported ${timeoutData.length} local records`, 'success');
+        
+      } catch (error) {
+        console.error('Error exporting local data:', error);
+        showToast('Error exporting data: ' + error.message, 'error');
+      }
+    }
+    
+    // View local storage
+    function viewLocalStorage() {
+      try {
+        const storageContent = document.getElementById('storageContent');
+        const modal = document.getElementById('storageModal');
+        
+        const localAttendance = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ATTENDANCE)) || [];
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        const recentScans = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.RECENT_SCANS)) || [];
+        
+        let html = `
+          <div class="space-y-6">
+            <div>
+              <h4 class="font-medium text-gray-700 mb-2">Storage Summary</h4>
+              <div class="grid grid-cols-2 gap-4 mb-4">
+                <div class="bg-blue-50 p-3 rounded-lg">
+                  <div class="text-2xl font-bold text-blue-600">${localAttendance.length}</div>
+                  <div class="text-sm text-blue-700">Local Attendance Records</div>
+                </div>
+                <div class="bg-yellow-50 p-3 rounded-lg">
+                  <div class="text-2xl font-bold text-yellow-600">${pendingSync.filter(p => p.status === 'pending').length}</div>
+                  <div class="text-sm text-yellow-700">Pending Sync</div>
+                </div>
+              </div>
+            </div>
+        `;
+        
+        if (pendingSync.length > 0) {
+          const pendingItems = pendingSync.filter(p => p.status === 'pending');
+          html += `
+            <div>
+              <h4 class="font-medium text-gray-700 mb-2">Pending Sync (${pendingItems.length})</h4>
+              <div class="space-y-2">
+          `;
+          
+          pendingItems.forEach(item => {
+            html += `
+              <div class="p-3 bg-yellow-50 border border-yellow-200 rounded">
+                <div class="flex justify-between items-start">
+                  <div>
+                    <div class="font-medium">${item.data.studentName}</div>
+                    <div class="text-sm text-gray-600">${item.data.attendanceType} - ${item.data.courseCode}</div>
+                  </div>
+                  <span class="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded">Pending</span>
+                </div>
+                <div class="text-xs text-gray-500 mt-1">
+                  ${new Date(item.timestamp).toLocaleString()}
+                </div>
+              </div>
+            `;
+          });
+          
+          html += `</div></div>`;
+        }
+        
+        html += `
+            <div>
+              <h4 class="font-medium text-gray-700 mb-2">Recent Scans (${recentScans.length})</h4>
+              <div class="space-y-2">
+        `;
+        
+        recentScans.slice(0, 5).forEach(scan => {
+          html += `
+            <div class="p-3 bg-gray-50 rounded">
+              <div class="flex justify-between items-start">
+                <div>
+                  <div class="font-medium">${scan.studentName}</div>
+                  <div class="text-sm text-gray-600">${scan.studentRegNumber}</div>
+                </div>
+                <span class="text-xs ${scan.attendanceType === 'timeout' ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'} px-2 py-1 rounded">
+                  ${scan.attendanceType}
+                </span>
+              </div>
+              <div class="text-xs text-gray-500 mt-1">
+                ${scan.formattedTime}
+              </div>
+            </div>
+          `;
+        });
+        
+        html += `</div></div></div>`;
+        
+        storageContent.innerHTML = html;
+        modal.classList.remove('hidden');
+        
+      } catch (error) {
+        console.error('Error viewing local storage:', error);
+      }
+    }
+    
+    // Close storage modal
+    function closeStorageModal() {
+      document.getElementById('storageModal').classList.add('hidden');
+    }
+    
+    // Clear local data
+    function clearLocalData() {
+      if (!confirm('Are you sure you want to clear all local data? This will remove all unsynced records.')) {
+        return;
+      }
+      
+      try {
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        const unsynced = pendingSync.filter(p => p.status === 'pending');
+        
+        if (unsynced.length > 0 && !confirm(`You have ${unsynced.length} unsynced records. Are you sure you want to delete them?`)) {
+          return;
+        }
+        
+        localStorage.removeItem(LOCAL_STORAGE_KEYS.ATTENDANCE);
+        localStorage.removeItem(LOCAL_STORAGE_KEYS.PENDING_SYNC);
+        localStorage.removeItem(LOCAL_STORAGE_KEYS.RECENT_SCANS);
+        
+        showToast('Local data cleared successfully', 'success');
+        
+        // Refresh display
+        displayRecentScans();
+        
+      } catch (error) {
+        console.error('Error clearing local data:', error);
+        showToast('Error clearing data: ' + error.message, 'error');
+      }
+    }
+    
+    // ==================== MAIN APPLICATION FUNCTIONS ====================
+    
+    // Global variables
+    let currentStudent = null;
+    let currentInvigilator = null;
+    let currentExam = null;
+    
+    // Toggle user menu
+    function toggleMenu() {
+      document.getElementById('userMenu').classList.toggle('hidden');
+    }
+    
+    // Initialize RFID scanner simulation
+    function initRFIDScanner() {
+      // Listen for keyboard input (simulating RFID scanner)
+      let cardNumber = '';
+      let lastKeyTime = Date.now();
+      
+      document.addEventListener('keydown', function(event) {
+        // If focused on manual input, skip RFID scanning
+        if (document.activeElement.id === 'manualCardInput') {
+          return;
+        }
+        
+        const now = Date.now();
+        
+        // Reset if too much time has passed since last key
+        if (now - lastKeyTime > 500) {
+          cardNumber = '';
+        }
+        
+        lastKeyTime = now;
+        
+        // Handle Enter key (end of scan)
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (cardNumber.length > 0) {
+            processCardScan(cardNumber);
+            cardNumber = '';
+          }
+        } 
+        // Handle alphanumeric keys
+        else if (event.key.length === 1 && /^[a-zA-Z0-9]$/.test(event.key)) {
+          cardNumber += event.key;
+        }
+      });
+    }
+    
+    // Process card scan
+    async function processCardScan(cardNumber) {
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      loadingOverlay.classList.remove('hidden');
+      
+      try {
+        // Try to get student data
+        const student = await getStudentFromCache(cardNumber);
+        
+        if (!student) {
+          showToast('Student not found. Please check the card number.', 'error');
+          loadingOverlay.classList.add('hidden');
+          return;
+        }
+        
+        currentStudent = student;
+        
+        // Display student details
+        displayStudentDetails(student);
+        
+        showToast(`Student found: ${student.fullname}`, 'success');
+        
+      } catch (error) {
+        console.error('Error processing card scan:', error);
+        showToast('Error processing scan: ' + error.message, 'error');
+      } finally {
+        loadingOverlay.classList.add('hidden');
+      }
+    }
+    
+    // Display student details
+    function displayStudentDetails(student) {
+      const studentDetails = document.getElementById('studentDetails');
+      const studentActions = document.getElementById('studentActions');
+      
+      studentDetails.innerHTML = `
+        <div class="text-left">
+          <div class="flex items-center mb-4">
+            <div class="w-16 h-16 rounded-full bg-blue-100 flex items-center justify-center overflow-hidden mr-4">
+              ${student.profilePic ? 
+                `<img src="${student.profilePic}" alt="${student.fullname}" class="w-full h-full object-cover">` :
+                `<i class="fas fa-user text-blue-600 text-2xl"></i>`
+              }
+            </div>
+            <div>
+              <h3 class="font-bold text-gray-800 text-lg">${student.fullname}</h3>
+              <p class="text-gray-600">${student.registrationNumber}</p>
+            </div>
+          </div>
+          
+          <div class="space-y-2">
+            <div class="flex justify-between">
+              <span class="text-gray-600">Level:</span>
+              <span class="font-medium">${student.level} Level</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-gray-600">Card Number:</span>
+              <span class="font-mono font-medium">${student.refId}</span>
+            </div>
+          </div>
+        </div>
+      `;
+      
+      studentActions.classList.remove('hidden');
+    }
+    
+    // Record time out
+    async function recordTimeOut() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      
+      if (!currentExam) {
+        showToast('No exam selected', 'error');
+        return;
+      }
+      
+      if (!currentInvigilator) {
+        showToast('Invigilator information not available', 'error');
+        return;
+      }
+      
+      try {
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        loadingOverlay.classList.remove('hidden');
+        
+        // Create attendance data
+        const timestamp = Date.now();
+        const attendanceId = `ATT_${timestamp}_${currentStudent.uid}_LOCAL`;
+        
+        const attendanceData = {
+          id: attendanceId,
+          studentId: currentStudent.uid,
+          studentName: currentStudent.fullname || '',
+          studentRegNumber: currentStudent.registrationNumber || '',
+          studentLevel: currentStudent.level || '',
+          cardNumber: currentStudent.refId || '',
+          
+          courseCode: currentExam.courseCode || '',
+          courseTitle: currentExam.courseTitle || '',
+          examId: currentExam.id || '',
+          
+          attendanceType: 'timeout',
+          timestamp: timestamp,
+          formattedTime: formatDateTime(timestamp),
+          
+          invigilatorId: currentInvigilator.uid,
+          invigilatorName: currentInvigilator.fullname || '',
+          
+          faculty: currentExam.faculty || currentStudent.faculty || '',
+          department: currentExam.department || currentStudent.department || '',
+          venue: currentExam.venue || '',
+          
+          academicYear: currentExam.academicYear || '2024-2025',
+          semester: currentExam.semester || 'first',
+          
+          status: 'recorded',
+          created_at: timestamp,
+          updated_at: timestamp,
+          source: 'local'
+        };
+        
+        // Save to local storage
+        const saved = saveAttendanceToLocal(attendanceData);
+        
+        if (saved) {
+          // Try to sync immediately if online
+          if (navigator.onLine) {
+            try {
+              const courseCodeClean = currentExam.courseCode.replace(/\s+/g, '_').toLowerCase();
+              const attendanceNode = `${courseCodeClean}_attendances`;
+              
+              await firebase.database().ref(`${attendanceNode}/${attendanceId}`).set(attendanceData);
+              
+              await firebase.database().ref(`student_attendances/${currentStudent.uid}/${attendanceId}`).set({
+                courseCode: attendanceData.courseCode,
+                attendanceType: 'timeout',
+                timestamp: timestamp,
+                examId: currentExam.id || '',
+                invigilatorName: attendanceData.invigilatorName,
+                academicYear: attendanceData.academicYear,
+                semester: attendanceData.semester
+              });
+              
+              showToast(`Time out recorded for ${currentStudent.fullname} (Synced)`, 'success');
+            } catch (syncError) {
+              console.log('Sync failed, data saved locally:', syncError);
+              showToast(`Time out recorded for ${currentStudent.fullname} (Saved locally - offline)`, 'success');
+            }
+          } else {
+            showToast(`Time out recorded for ${currentStudent.fullname} (Saved locally - offline)`, 'success');
+          }
+          
+          // Update timeout count
+          updateTimeoutCount();
+          
+          // Clear current student
+          currentStudent = null;
+          document.getElementById('studentDetails').innerHTML = `
+            <div class="w-20 h-20 rounded-full bg-gray-100 flex items-center justify-center mx-auto mb-4">
+              <i class="fas fa-user text-gray-400 text-3xl"></i>
+            </div>
+            <p class="text-gray-500">Scan a student card to view details</p>
+          `;
+          document.getElementById('studentActions').classList.add('hidden');
+        } else {
+          showToast('Error saving time out record', 'error');
+        }
+        
+        loadingOverlay.classList.add('hidden');
+        
+      } catch (error) {
+        console.error('Error recording time out:', error);
+        showToast('Error recording time out: ' + error.message, 'error');
+        loadingOverlay.classList.add('hidden');
+      }
+    }
+    
+    // Check time in status (offline version)
+    async function checkTimeInStatus() {
+      if (!currentStudent || !currentExam) return;
+      
+      try {
+        const localAttendance = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ATTENDANCE)) || [];
+        
+        let hasTimeIn = false;
+        let timeInRecord = null;
+        
+        // Check local records first
+        for (const record of localAttendance) {
+          if (record.studentId === currentStudent.uid && 
+              record.courseCode === currentExam.courseCode && 
+              record.attendanceType === 'timein') {
+            hasTimeIn = true;
+            timeInRecord = record;
+            break;
+          }
+        }
+        
+        // If not found locally and online, check Firebase
+        if (!hasTimeIn && navigator.onLine) {
+          try {
+            const courseCodeClean = currentExam.courseCode.replace(/\s+/g, '_').toLowerCase();
+            const attendanceNode = `${courseCodeClean}_attendances`;
+            
+            const attendanceRef = firebase.database().ref(attendanceNode);
+            const snapshot = await attendanceRef.get();
+            
+            if (snapshot.exists()) {
+              snapshot.forEach(child => {
+                const record = child.val();
+                if (record.studentId === currentStudent.uid && record.attendanceType === 'timein') {
+                  hasTimeIn = true;
+                  timeInRecord = record;
+                }
+              });
+            }
+          } catch (firebaseError) {
+            console.log('Firebase check failed:', firebaseError);
+          }
+        }
+        
+        const studentDetails = document.getElementById('studentDetails');
+        const existingContent = studentDetails.innerHTML;
+        
+        if (hasTimeIn) {
+          const timeInInfo = `
+            <div class="mt-4 p-3 bg-green-50 border border-green-200 rounded-lg">
+              <div class="flex items-center">
+                <i class="fas fa-check-circle text-green-600 mr-2"></i>
+                <span class="text-sm font-medium text-green-800">Time In Recorded</span>
+              </div>
+              <p class="text-xs text-green-600 mt-1">
+                At: ${new Date(timeInRecord.timestamp).toLocaleTimeString()}
+              </p>
+            </div>
+          `;
+          
+          studentDetails.innerHTML = existingContent + timeInInfo;
+        } else {
+          const warningInfo = `
+            <div class="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+              <div class="flex items-center">
+                <i class="fas fa-exclamation-triangle text-yellow-600 mr-2"></i>
+                <span class="text-sm font-medium text-yellow-800">No Time In Record</span>
+              </div>
+              <p class="text-xs text-yellow-600 mt-1">
+                Student hasn't recorded time in
+              </p>
+            </div>
+          `;
+          
+          studentDetails.innerHTML = existingContent + warningInfo;
+        }
+        
+      } catch (error) {
+        console.error('Error checking time in status:', error);
+      }
+    }
+    
+    // View student booklet info (offline version)
+    async function viewStudentBooklet() {
+      if (!currentStudent || !currentExam) return;
+      
+      try {
+        let bookletInfo = null;
+        
+        // Check local storage first
+        const localBooklets = JSON.parse(localStorage.getItem('local_booklets')) || {};
+        if (localBooklets[currentStudent.uid] && localBooklets[currentStudent.uid][currentExam.courseCode]) {
+          bookletInfo = localBooklets[currentStudent.uid][currentExam.courseCode];
+        }
+        
+        // If not found locally and online, check Firebase
+        if (!bookletInfo && navigator.onLine) {
+          try {
+            const bookletRef = firebase.database().ref('student_booklets');
+            const snapshot = await bookletRef.get();
+            
+            if (snapshot.exists()) {
+              snapshot.forEach(child => {
+                const studentBooklets = child.val();
+                if (child.key === currentStudent.uid && studentBooklets[currentExam.courseCode]) {
+                  bookletInfo = studentBooklets[currentExam.courseCode];
+                }
+              });
+            }
+          } catch (firebaseError) {
+            console.log('Firebase check failed:', firebaseError);
+          }
+        }
+        
+        const studentDetails = document.getElementById('studentDetails');
+        const existingContent = studentDetails.innerHTML;
+        
+        if (bookletInfo) {
+          const bookletHTML = `
+            <div class="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+              <div class="flex items-center">
+                <i class="fas fa-book text-blue-600 mr-2"></i>
+                <span class="text-sm font-medium text-blue-800">Booklet Assigned</span>
+              </div>
+              <p class="text-xs text-blue-600 mt-1">
+                Booklet Number: ${bookletInfo.bookletNumber}
+              </p>
+            </div>
+          `;
+          
+          studentDetails.innerHTML = existingContent + bookletHTML;
+        } else {
+          const noBookletHTML = `
+            <div class="mt-4 p-3 bg-gray-50 border border-gray-200 rounded-lg">
+              <div class="flex items-center">
+                <i class="fas fa-book text-gray-600 mr-2"></i>
+                <span class="text-sm font-medium text-gray-800">No Booklet Assigned</span>
+              </div>
+              <p class="text-xs text-gray-600 mt-1">
+                Student doesn't have a booklet assigned
+              </p>
+            </div>
+          `;
+          
+          studentDetails.innerHTML = existingContent + noBookletHTML;
+        }
+        
+      } catch (error) {
+        console.error('Error viewing booklet info:', error);
+      }
+    }
+    
+    // Manual card input
+    function scanManualCard() {
+      const cardInput = document.getElementById('manualCardInput');
+      const cardNumber = cardInput.value.trim();
+      
+      if (!cardNumber) {
+        showToast('Please enter a card number', 'error');
+        return;
+      }
+      
+      processCardScan(cardNumber);
+      cardInput.value = '';
+      cardInput.focus();
+    }
+    
+    // Update timeout count
+    async function updateTimeoutCount() {
+      try {
+        if (!currentExam) return;
+        
+        let count = 0;
+        
+        // Check local storage first
+        const localAttendance = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.ATTENDANCE)) || [];
+        count = localAttendance.filter(record => 
+          record.attendanceType === 'timeout' && 
+          record.courseCode === currentExam.courseCode
+        ).length;
+        
+        // If online, also check Firebase
+        if (navigator.onLine) {
+          try {
+            const courseCodeClean = currentExam.courseCode.replace(/\s+/g, '_').toLowerCase();
+            const attendanceNode = `${courseCodeClean}_attendances`;
+            
+            const attendanceRef = firebase.database().ref(attendanceNode);
+            const snapshot = await attendanceRef.get();
+            
+            if (snapshot.exists()) {
+              snapshot.forEach(child => {
+                const record = child.val();
+                if (record.attendanceType === 'timeout') {
+                  count++;
+                }
+              });
+            }
+          } catch (firebaseError) {
+            console.log('Firebase count failed:', firebaseError);
+          }
+        }
+        
+        document.getElementById('timeoutCount').textContent = count;
+        
+      } catch (error) {
+        console.error('Error updating timeout count:', error);
+      }
+    }
+    
+    // End exam session
+    async function endExamSession() {
+      if (!confirm('Are you sure you want to end the exam session? This will clear your current exam selection.')) {
+        return;
+      }
+      
+      try {
+        // Check for unsynced data
+        const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+        const unsynced = pendingSync.filter(p => p.status === 'pending');
+        
+        if (unsynced.length > 0 && navigator.onLine) {
+          if (confirm(`You have ${unsynced.length} unsynced records. Would you like to sync them before ending the session?`)) {
+            await syncLocalData();
+          }
+        }
+        
+        // Clear current exam from session
+        sessionStorage.removeItem('currentExam');
+        
+        showToast('Exam session ended successfully', 'success');
+        
+        // Redirect to profile
+        setTimeout(() => {
+          window.location.href = 'profile.html';
+        }, 1500);
+        
+      } catch (error) {
+        console.error('Error ending exam session:', error);
+        showToast('Error ending session: ' + error.message, 'error');
+      }
+    }
+    
+    // Logout
+    async function logout() {
+      // Check for unsynced data
+      const pendingSync = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEYS.PENDING_SYNC)) || [];
+      const unsynced = pendingSync.filter(p => p.status === 'pending');
+      
+      if (unsynced.length > 0 && navigator.onLine) {
+        if (confirm(`You have ${unsynced.length} unsynced records. Would you like to sync them before logging out?`)) {
+          await syncLocalData();
+        }
+      }
+      
+      // Call the logout function from auth.js
+      if (window.logoutUser) {
+        window.logoutUser();
+      }
+    }
+    
+    // Format date and time
+    function formatDateTime(timestamp) {
+      try {
+        const date = new Date(timestamp);
+        if (isNaN(date.getTime())) {
+          return 'Invalid date';
+        }
+        return date.toLocaleString('en-US', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit'
+        });
+      } catch (error) {
+        console.error('Error formatting date:', error);
+        return 'Date format error';
+      }
+    }
+    
+    // ==================== PAGE INITIALIZATION ====================
+    
+    document.addEventListener('DOMContentLoaded', async function() {
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      loadingOverlay.classList.remove('hidden');
+      
+      try {
+        console.log('Starting end-exam page initialization (offline mode)...');
+        
+        // Initialize online status
+        updateOnlineStatus();
+        
+        // Wait for auth to be ready
+        if (window.waitForAuth) {
+          await waitForAuth();
+        } else {
+          // Try to load auth functions
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        
+        // Check session
+        let session;
+        if (window.checkSession) {
+          session = checkSession();
+          console.log('Session check result:', session);
+          
+          if (!session.valid) {
+            showToast(session.reason || 'Session expired. Please login again.', 'error');
+            setTimeout(() => {
+              window.location.href = '../index.html';
+            }, 2000);
+            return;
+          }
+        } else {
+          // Check session storage directly
+          const userUID = sessionStorage.getItem('userUID');
+          const userData = JSON.parse(sessionStorage.getItem('userData'));
+          
+          if (!userUID || !userData) {
+            showToast('Session expired. Please login again.', 'error');
+            setTimeout(() => {
+              window.location.href = '../index.html';
+            }, 2000);
+            return;
+          }
+          
+          session = { valid: true, userUID: userUID, currentExam: null, userData: userData };
+        }
+        
+        // Verify user has invigilator access
+        if (window.checkInvigilatorAccess) {
+          const accessCheck = await checkInvigilatorAccess();
+          if (!accessCheck.success) {
+            showToast('Access denied: ' + accessCheck.error, 'error');
+            setTimeout(() => {
+              window.location.href = '../index.html';
+            }, 2000);
+            return;
+          }
+          currentInvigilator = accessCheck.user;
+        } else {
+          // Use session data
+          currentInvigilator = session.userData;
+        }
+        
+        // Get current exam
+        if (window.getCurrentExam) {
+          currentExam = getCurrentExam();
+        } else {
+          const examData = sessionStorage.getItem('currentExam');
+          currentExam = examData ? JSON.parse(examData) : null;
+        }
+        
+        if (!currentExam) {
+          showToast('No exam selected. Redirecting to profile...', 'error');
+          setTimeout(() => {
+            window.location.href = 'profile.html';
+          }, 2000);
+          return;
+        }
+        
+        console.log('User authenticated:', currentInvigilator?.fullname || 'Unknown', 'Role:', currentInvigilator?.role || 'Unknown');
+        
+        // Update UI
+        if (currentInvigilator) {
+          document.getElementById('headerName').textContent = currentInvigilator.fullname || 'User';
+          if (currentInvigilator.profilePic) {
+            const headerImage = document.getElementById('headerProfileImage');
+            headerImage.src = currentInvigilator.profilePic;
+            headerImage.classList.remove('hidden');
+            document.getElementById('headerProfileIcon').classList.add('hidden');
+          }
+        }
+        
+        document.getElementById('currentExamIndicator').textContent = 
+          `Current: ${currentExam.courseCode}`;
+        
+        // Update exam info
+        document.getElementById('examCourseCode').textContent = currentExam.courseCode;
+        document.getElementById('examCourseTitle').textContent = currentExam.courseTitle;
+        document.getElementById('examDate').textContent = currentExam.date;
+        document.getElementById('examTime').textContent = currentExam.time;
+        document.getElementById('examVenue').textContent = currentExam.venue || 'Not specified';
+        
+        // Initialize RFID scanner
+        initRFIDScanner();
+        
+        // Update timeout count
+        await updateTimeoutCount();
+        
+        // Display recent scans
+        displayRecentScans();
+        
+        // Setup Enter key for manual input
+        document.getElementById('manualCardInput').addEventListener('keypress', function(e) {
+          if (e.key === 'Enter') {
+            scanManualCard();
+          }
+        });
+        
+        loadingOverlay.classList.add('hidden');
+        showToast('End Exam page loaded successfully', 'success');
+        
+      } catch (error) {
+        console.error('Error initializing end-exam page:', error);
+        showToast('Error loading page: ' + error.message, 'error');
+        loadingOverlay.classList.add('hidden');
+        
+        // Check if we have minimal data to continue offline
+        const userUID = sessionStorage.getItem('userUID');
+        const examData = sessionStorage.getItem('currentExam');
+        
+        if (userUID && examData) {
+          showToast('Continuing in offline mode...', 'warning');
+          // We can continue offline with cached data
+        } else {
+          setTimeout(() => {
+            window.location.href = '../index.html';
+          }, 3000);
+        }
+      }
+    });
+  </script>
+</body>
+</html>

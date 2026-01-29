@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login | Exam System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+   <link rel="manifest" href="/manifest.json">
+    
+    <!-- Apple specific -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Exam Scanner">
+    <link rel="apple-touch-icon" href="/icons/icon-192x192.png">
+    
+    <!-- Microsoft specific -->
+    <meta name="msapplication-TileColor" content="#1e40af">
+    <meta name="msapplication-TileImage" content="/icons/icon-144x144.png">
+    <meta name="msapplication-config" content="/browserconfig.xml">
+    
+    <!-- Favicon -->
+    <link rel="icon" type="image/png" href="/icons/icon-32x32.png">
+    <link rel="shortcut icon" href="/favicon.ico">
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+  <style>
+    .gradient-bg {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    }
+    
+    .card-shadow {
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
+    }
+    
+    .btn-primary {
+      background: linear-gradient(to right, #4f46e5, #7c3aed);
+      transition: all 0.3s ease;
+    }
+    
+    .btn-primary:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 25px rgba(79, 70, 229, 0.3);
+    }
+    
+    .loading-spinner {
+      display: none;
+      width: 20px;
+      height: 20px;
+      border: 3px solid rgba(255,255,255,.3);
+      border-radius: 50%;
+      border-top-color: #fff;
+      animation: spin 1s ease-in-out infinite;
+    }
+    
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    
+    /* Toast styles */
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 16px 24px;
+      border-radius: 12px;
+      color: white;
+      font-weight: 500;
+      z-index: 1000;
+      animation: slideIn 0.3s ease;
+      display: flex;
+      align-items: center;
+      box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+      max-width: 400px;
+    }
+    
+    .toast-error {
+      background: linear-gradient(135deg, #ef4444, #dc2626);
+    }
+    
+    .toast-success {
+      background: linear-gradient(135deg, #10b981, #059669);
+    }
+    
+    .toast-info {
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+    }
+    
+    .toast-warning {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+    }
+    
+    @keyframes slideIn {
+      from {
+        transform: translateX(100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+    
+    /* Shake animation for errors */
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      10%, 30%, 50%, 70%, 90% { transform: translateX(-5px); }
+      20%, 40%, 60%, 80% { transform: translateX(5px); }
+    }
+    
+    .shake-animation {
+      animation: shake 0.5s ease-in-out;
+    }
+
+    /* Network status indicator */
+    .network-status {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 14px;
+      font-weight: 500;
+      z-index: 9999;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+      display: flex;
+      align-items: center;
+      transition: all 0.3s ease;
+    }
+    
+    .network-status.online {
+      background: rgba(16, 185, 129, 0.9);
+      color: white;
+    }
+    
+    .network-status.offline {
+      background: rgba(239, 68, 68, 0.9);
+      color: white;
+    }
+  </style>
+</head>
+
+<body class="min-h-screen gradient-bg flex items-center justify-center p-4">
+  <!-- Toast Container -->
+  <div id="toastContainer"></div>
+  
+  <!-- Network Status Indicator -->
+  <div id="networkStatus" class="network-status hidden">
+    <i class="fas fa-wifi mr-2"></i>
+    <span>Online</span>
+  </div>
+
+  <div class="w-full max-w-md">
+    <!-- Header -->
+    <div class="text-center mb-8">
+      <div class="inline-flex items-center justify-center w-16 h-16 bg-white/10 rounded-full backdrop-blur-sm mb-4">
+        <i class="fas fa-graduation-cap text-white text-2xl"></i>
+      </div>
+      <h1 class="text-3xl font-bold text-white mb-2">Invigilator Portal</h1>
+      <p class="text-white/80">Sign in to access invigilation dashboard</p>
+    </div>
+
+    <!-- Login Card -->
+    <div class="bg-white rounded-2xl card-shadow p-8">
+        <!-- Error Message -->
+        <div id="errorMessage" class="hidden bg-red-50 border border-red-200 rounded-xl p-4">
+          <div class="flex">
+            <i class="fas fa-exclamation-circle text-red-500 mt-0.5 mr-3"></i>
+            <div>
+              <p class="text-sm text-red-700" id="errorText"></p>
+            </div>
+          </div>
+        </div>
+        <br>
+      <form id="loginForm" class="space-y-6">
+        <!-- Email -->
+        <div>
+          <label for="email" class="block text-sm font-medium text-gray-700 mb-2">
+            <i class="fas fa-envelope mr-2 text-blue-500"></i>Email Address
+          </label>
+          <input 
+            id="email" 
+            type="email" 
+            placeholder="staff@university.edu" 
+            class="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            required
+            autocomplete="email"
+          >
+        </div>
+
+        <!-- Password -->
+        <div>
+          <label for="password" class="block text-sm font-medium text-gray-700 mb-2">
+            <i class="fas fa-lock mr-2 text-blue-500"></i>Password
+          </label>
+          <div class="relative">
+            <input 
+              id="password" 
+              type="password" 
+              placeholder="••••••••" 
+              class="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:outline-none pr-10"
+              required
+              autocomplete="current-password"
+            >
+            <button 
+              type="button" 
+              onclick="togglePasswordVisibility()"
+              class="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
+              title="Show password"
+            >
+              <i id="passwordIcon" class="fas fa-eye"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Login Button -->
+        <button 
+          type="submit" 
+          id="loginBtn"
+          class="w-full btn-primary text-white font-semibold py-3.5 px-4 rounded-xl flex items-center justify-center space-x-2"
+        >
+          <span id="loginBtnText">Sign In</span>
+          <div id="loginLoadingSpinner" class="loading-spinner"></div>
+        </button>
+
+        <!-- Help Links -->
+        <div class="text-center pt-4 border-t border-gray-200">
+          <p class="text-sm text-gray-600">
+            For access issues, contact 
+            <a href="#" class="text-blue-600 hover:text-blue-800 font-medium">Smart Exams Admin Office</a>
+          </p>
+        </div>
+      </form>
+    </div>
+
+    <!-- Footer -->
+    <div class="text-center mt-6">
+      <p class="text-white/70 text-sm">
+        <i class="fas fa-exam mr-1"></i>Smart Examination System
+      </p>
+    </div>
+  </div>
+
+  <script>
+// Firebase Configuration
+const firebaseConfig = {
+  apiKey: "AIzaSyBhmXylNGMwFKxiJXu3ZUVFSOxh7WaVCgk",
+  authDomain: "examadminsystem.firebaseapp.com",
+  databaseURL: "https://examadminsystem-default-rtdb.firebaseio.com",
+  projectId: "examadminsystem",
+  storageBucket: "examadminsystem.firebasestorage.app",
+  messagingSenderId: "1064149434712",
+  appId: "1:1064149434712:web:1dcf154d976c17d61d252d"
+};
+
+// Initialize Firebase
+if (!firebase.apps.length) {
+  firebase.initializeApp(firebaseConfig);
+}
+
+const auth = firebase.auth();
+const db = firebase.database();
+
+// Enable offline persistence - CORRECT METHOD
+try {
+  // This is the correct way in Firebase v9 Compat
+  db.enablePersistence()
+    .then(() => {
+      console.log("Firebase offline persistence enabled successfully");
+    })
+    .catch((err) => {
+      if (err.code === 'failed-precondition') {
+        console.warn("Multiple tabs open - persistence only works in one tab");
+      } else if (err.code === 'unimplemented') {
+        console.warn("Current browser doesn't support persistence");
+      }
+      console.log("Running without persistence");
+    });
+} catch (error) {
+  console.log("Using fallback offline method");
+}
+
+/* ================= OFFLINE MANAGER ================= */
+const OfflineManager = {
+  isInitialized: false,
+  
+  init() {
+    if (this.isInitialized) return;
+    
+    // Setup network listeners
+    this.setupNetworkListeners();
+    
+    // Monitor Firebase connection state
+    this.monitorFirebaseConnection();
+    
+    this.isInitialized = true;
+    console.log("Offline manager initialized");
+  },
+  
+  setupNetworkListeners() {
+    window.addEventListener('online', () => {
+      console.log("Network: ONLINE");
+      this.updateNetworkStatus(true);
+      showToast("Connection restored. Syncing data...", "success", 3000);
+    });
+
+    window.addEventListener('offline', () => {
+      console.log("Network: OFFLINE");
+      this.updateNetworkStatus(false);
+      showToast("Working offline. Changes will sync when online.", "warning", 5000);
+    });
+    
+    // Initial status
+    this.updateNetworkStatus(navigator.onLine);
+  },
+  
+  monitorFirebaseConnection() {
+    // Monitor Firebase connection state
+    const connectedRef = db.ref(".info/connected");
+    connectedRef.on("value", (snap) => {
+      const isConnected = snap.val() === true;
+      console.log(`Firebase: ${isConnected ? "CONNECTED" : "DISCONNECTED"}`);
+      
+      if (isConnected) {
+        // Sync any pending data when we reconnect
+        this.syncPendingData();
+      }
+    });
+  },
+  
+  updateNetworkStatus(isOnline) {
+    const statusElement = document.getElementById('networkStatus');
+    if (!statusElement) return;
+    
+    if (isOnline) {
+      statusElement.className = 'network-status online';
+      statusElement.innerHTML = '<i class="fas fa-wifi mr-2"></i> Online';
+      statusElement.classList.remove('hidden');
+    } else {
+      statusElement.className = 'network-status offline';
+      statusElement.innerHTML = '<i class="fas fa-wifi-slash mr-2"></i> Offline';
+      statusElement.classList.remove('hidden');
+    }
+    
+    // Auto-hide after 5 seconds when online
+    if (isOnline) {
+      setTimeout(() => {
+        statusElement.classList.add('hidden');
+      }, 5000);
+    }
+  },
+  
+  cacheUserData(email, userData, exams) {
+    try {
+      const cache = {
+        email: email,
+        userData: userData,
+        exams: exams || [],
+        timestamp: Date.now()
+      };
+      
+      localStorage.setItem('exam_user_cache', JSON.stringify(cache));
+      console.log("User data cached for offline use");
+      return true;
+    } catch (error) {
+      console.error("Failed to cache user data:", error);
+      return false;
+    }
+  },
+  
+  getCachedUserData(email) {
+    try {
+      const cacheStr = localStorage.getItem('exam_user_cache');
+      if (!cacheStr) return null;
+      
+      const cache = JSON.parse(cacheStr);
+      
+      // Check if cache is for the same user and not too old (24 hours)
+      if (cache.email === email) {
+        const cacheAge = Date.now() - cache.timestamp;
+        const maxCacheAge = 24 * 60 * 60 * 1000; // 24 hours
+        
+        if (cacheAge <= maxCacheAge) {
+          console.log("Using cached user data (age:", Math.round(cacheAge/1000/60), "minutes)");
+          return cache;
+        } else {
+          console.log("Cache expired");
+          localStorage.removeItem('exam_user_cache');
+        }
+      }
+    } catch (error) {
+      console.error("Error reading cache:", error);
+    }
+    return null;
+  },
+  
+  syncPendingData() {
+    // Placeholder for syncing any pending writes
+    console.log("Syncing pending data...");
+  }
+};
+
+/* ================= UI HELPER FUNCTIONS ================= */
+function showLoading(text = "Signing in...") {
+  document.getElementById("loginBtn").disabled = true;
+  document.getElementById("loginBtnText").textContent = text;
+  document.getElementById("loginLoadingSpinner").style.display = "inline-block";
+}
+
+function hideLoading() {
+  document.getElementById("loginBtn").disabled = false;
+  document.getElementById("loginBtnText").textContent = "Sign In";
+  document.getElementById("loginLoadingSpinner").style.display = "none";
+}
+
+function showError(message) {
+  const errorBox = document.getElementById("errorMessage");
+  const errorText = document.getElementById("errorText");
+  
+  errorBox.classList.remove("hidden");
+  errorBox.classList.add("shake-animation");
+  errorText.textContent = message;
+  
+  setTimeout(() => {
+    errorBox.classList.remove("shake-animation");
+  }, 500);
+}
+
+function hideError() {
+  document.getElementById("errorMessage").classList.add("hidden");
+}
+
+function togglePasswordVisibility() {
+  const input = document.getElementById("password");
+  const icon = document.getElementById("passwordIcon");
+
+  if (input.type === "password") {
+    input.type = "text";
+    icon.className = "fas fa-eye-slash";
+  } else {
+    input.type = "password";
+    icon.className = "fas fa-eye";
+  }
+}
+
+function showToast(message, type = 'error', duration = 4000) {
+  const toastContainer = document.getElementById('toastContainer');
+  
+  // Remove existing toasts
+  const existingToast = document.querySelector('.toast');
+  if (existingToast) {
+    existingToast.remove();
+  }
+  
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  
+  // Set icon based on type
+  let icon = 'exclamation-circle';
+  if (type === 'success') icon = 'check-circle';
+  if (type === 'info') icon = 'info-circle';
+  if (type === 'warning') icon = 'exclamation-triangle';
+  
+  toast.innerHTML = `
+    <i class="fas fa-${icon} mr-3"></i>
+    <span class="flex-1">${message}</span>
+    <button onclick="this.parentElement.remove()" class="ml-4 text-white/80 hover:text-white">
+      <i class="fas fa-times"></i>
+    </button>
+  `;
+  
+  toastContainer.appendChild(toast);
+  
+  // Auto-remove toast after duration
+  setTimeout(() => {
+    if (toast.parentNode) {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateX(100%)';
+      setTimeout(() => {
+        if (toast.parentNode) {
+          toast.parentNode.removeChild(toast);
+        }
+      }, 300);
+    }
+  }, duration);
+}
+
+/* ================= OFFLINE-AWARE AUTHENTICATION ================= */
+async function authenticateUser(email, password) {
+  const isOnline = navigator.onLine;
+  
+  // If offline, try cached login first
+  if (!isOnline) {
+    console.log("OFFLINE MODE: Attempting cached login");
+    const cachedData = OfflineManager.getCachedUserData(email);
+    if (cachedData) {
+      console.log("Using cached user data");
+      return {
+        ...cachedData.userData,
+        hasExamForToday: cachedData.exams.length > 0,
+        assignedExams: cachedData.exams,
+        isOffline: true,
+        cached: true
+      };
+    } else {
+      throw new Error("No cached credentials found. Please login while online first.");
+    }
+  }
+  
+  try {
+    // Online authentication
+    const cred = await auth.signInWithEmailAndPassword(email, password);
+    const uid = cred.user.uid;
+    
+    console.log("Authenticated UID:", uid);
+    
+    // Get user data from database
+    const userRef = db.ref("users/" + uid);
+    const snapshot = await userRef.get();
+    
+    if (!snapshot.exists()) {
+      throw new Error("Account not found in system records");
+    }
+    
+    const user = snapshot.val();
+    
+    // Check if account is active
+    if (user.isActive === false) {
+      throw new Error("Account is disabled. Contact administrator.");
+    }
+    
+    // Check role
+    if (!['staff', 'lecturer'].includes(user.role)) {
+      throw new Error("Access restricted to staff and lecturers only");
+    }
+    
+    // Get today's date
+    const today = new Date().toISOString().split('T')[0];
+    
+    // Check exams (with offline fallback)
+    let hasExamAssignment = false;
+    let assignedExams = [];
+    
+    try {
+      const examsRef = db.ref("exams");
+      const examsSnapshot = await examsRef.get();
+      
+      if (examsSnapshot.exists()) {
+        examsSnapshot.forEach(child => {
+          const exam = child.val();
+          exam.id = child.key;
+          
+          if (exam.date === today && exam.invigilators && Array.isArray(exam.invigilators)) {
+            const stringInvigilators = exam.invigilators.map(id => String(id));
+            const stringUid = String(uid);
+            
+            if (stringInvigilators.includes(stringUid)) {
+              hasExamAssignment = true;
+              assignedExams.push(exam);
+            }
+          }
+        });
+      }
+    } catch (examError) {
+      console.warn("Could not fetch exams, using cached if available:", examError);
+      // If we can't fetch exams online, check cache
+      const cachedData = OfflineManager.getCachedUserData(email);
+      if (cachedData && cachedData.exams) {
+        assignedExams = cachedData.exams;
+        hasExamAssignment = assignedExams.length > 0;
+      }
+    }
+    
+    // Cache user data for offline use
+    OfflineManager.cacheUserData(email, user, assignedExams);
+    
+    return { 
+      uid, 
+      ...user,
+      hasExamForToday: hasExamAssignment,
+      assignedExams: assignedExams,
+      isOffline: false
+    };
+    
+  } catch (error) {
+    console.error("Authentication error:", error);
+    
+    // If online auth fails, try cache as fallback
+    const cachedData = OfflineManager.getCachedUserData(email);
+    if (cachedData) {
+      console.log("Online auth failed, using cached data");
+      return {
+        ...cachedData.userData,
+        hasExamForToday: cachedData.exams.length > 0,
+        assignedExams: cachedData.exams,
+        isOffline: true,
+        cached: true,
+        authError: error.message
+      };
+    }
+    
+    throw error;
+  }
+}
+
+/* ================= ERROR HANDLING ================= */
+function getAuthErrorMessage(error) {
+  let userMessage = "Login failed";
+  let errorType = "error";
+  
+  // Network errors
+  if (error.code === 'auth/network-request-failed' || 
+      error.message.includes('network') || 
+      error.message.includes('offline')) {
+    userMessage = "Network error. Working in offline mode if cached credentials exist.";
+    errorType = "warning";
+  }
+  // Invalid credentials
+  else if (error.code === 'auth/wrong-password' || 
+           error.code === 'auth/invalid-login-credentials' ||
+           error.code === 'auth/user-not-found') {
+    userMessage = "Incorrect email or password.";
+  }
+  // User disabled
+  else if (error.code === 'auth/user-disabled') {
+    userMessage = "Account disabled. Contact administrator.";
+  }
+  // Too many attempts
+  else if (error.code === 'auth/too-many-requests') {
+    userMessage = "Too many failed attempts. Try again later.";
+    errorType = "warning";
+  }
+  // Default
+  else {
+    userMessage = error.message || "Authentication failed. Please try again.";
+  }
+  
+  return { message: userMessage, type: errorType };
+}
+
+/* ================= LOGIN HANDLER ================= */
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  hideError();
+
+  const email = document.getElementById("email").value.trim();
+  const password = document.getElementById("password").value;
+
+  // Basic validation
+  if (!email) {
+    showError("Email address is required");
+    return;
+  }
+  
+  if (!password) {
+    showError("Password is required");
+    return;
+  }
+  
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(email)) {
+    showError("Please enter a valid email address");
+    return;
+  }
+
+  // Show appropriate loading message
+  const isOnline = navigator.onLine;
+  const loadingMsg = isOnline ? 
+    "Checking exam schedule..." : 
+    "Checking cached credentials...";
+  showLoading(loadingMsg);
+
+  try {
+    // Authenticate user (works online or offline)
+    const userData = await authenticateUser(email, password);
+    
+    if (userData) {
+      // Store user data
+      sessionStorage.setItem("userUID", userData.uid);
+      sessionStorage.setItem("userRole", userData.role);
+      sessionStorage.setItem("userName", userData.fullname || userData.name || "");
+      sessionStorage.setItem("userEmail", email);
+      sessionStorage.setItem("isOffline", userData.isOffline || false);
+      
+      if (userData.assignedExams && userData.assignedExams.length > 0) {
+        sessionStorage.setItem("assignedExams", JSON.stringify(userData.assignedExams));
+        sessionStorage.setItem("todayDate", new Date().toISOString().split('T')[0]);
+      }
+      
+      // Show success message
+      const today = new Date().toLocaleDateString('en-US', { 
+        weekday: 'long', 
+        year: 'numeric', 
+        month: 'long', 
+        day: 'numeric' 
+      });
+      
+      if (userData.hasExamForToday === true && userData.assignedExams.length > 0) {
+        const modeMsg = userData.isOffline ? " (Offline Mode)" : "";
+        showToast(`Welcome ${userData.fullname || userData.name}!${modeMsg}`, 'success');
+        
+        // Redirect to dashboard
+        setTimeout(() => {
+          window.location.href = "invigilator/profile.html";
+        }, 1500);
+      } else {
+        // No exam today
+        const message = `No exam assigned for ${today}. Please contact the HOD.`;
+        showToast(message, 'error', 7000);
+        
+        sessionStorage.clear();
+        if (!userData.isOffline) {
+          await auth.signOut();
+        }
+        hideLoading();
+      }
+    }
+    
+  } catch (err) {
+    console.error("Login error:", err);
+    
+    const errorInfo = getAuthErrorMessage(err);
+    if (errorInfo.type === 'error') {
+      showError(errorInfo.message);
+    } else {
+      showToast(errorInfo.message, errorInfo.type);
+    }
+    
+    hideLoading();
+  }
+});
+
+/* ================= AUTO-LOGIN CHECK ================= */
+document.addEventListener('DOMContentLoaded', () => {
+  // Initialize offline manager
+  OfflineManager.init();
+  
+  // Check if user is already logged in
+  auth.onAuthStateChanged(async (user) => {
+    if (user) {
+      console.log("Auto-login: User found, UID:", user.uid);
+      
+      try {
+        // Get user data (try online first, fallback to cache)
+        let userData;
+        const cachedData = OfflineManager.getCachedUserData(user.email);
+        
+        if (navigator.onLine) {
+          try {
+            const userRef = db.ref("users/" + user.uid);
+            const snapshot = await userRef.get();
+            
+            if (snapshot.exists()) {
+              userData = snapshot.val();
+              // Cache the fresh data
+              OfflineManager.cacheUserData(user.email, userData, []);
+            }
+          } catch (dbError) {
+            console.warn("Could not fetch user data:", dbError);
+            if (cachedData) {
+              userData = cachedData.userData;
+            }
+          }
+        } else if (cachedData) {
+          userData = cachedData.userData;
+        }
+        
+        if (userData && ['staff', 'lecturer'].includes(userData.role) && userData.isActive !== false) {
+          // Check for today's exams
+          const today = new Date().toISOString().split('T')[0];
+          let hasAssignment = false;
+          let assignedExams = [];
+          
+          if (cachedData && cachedData.exams) {
+            assignedExams = cachedData.exams;
+            hasAssignment = assignedExams.length > 0;
+          }
+          
+          if (hasAssignment) {
+            // Store data and redirect
+            sessionStorage.setItem("assignedExams", JSON.stringify(assignedExams));
+            sessionStorage.setItem("userUID", user.uid);
+            sessionStorage.setItem("userRole", userData.role);
+            sessionStorage.setItem("userName", userData.fullname || userData.name || "");
+            sessionStorage.setItem("userEmail", user.email || "");
+            sessionStorage.setItem("todayDate", today);
+            sessionStorage.setItem("isOffline", !navigator.onLine);
+            
+            showToast("Welcome back! Redirecting...", 'info');
+            setTimeout(() => {
+              window.location.href = "invigilator/profile.html";
+            }, 1000);
+          }
+        }
+      } catch (error) {
+        console.error("Auto-login check failed:", error);
+      }
+    }
+  });
+});
+
+/* ================= ENTER KEY SUPPORT ================= */
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && document.activeElement.id === 'password') {
+    document.getElementById('loginForm').dispatchEvent(new Event('submit'));
+  }
+});
+
+/* ================= INPUT VALIDATION ================= */
+const emailInput = document.getElementById('email');
+const passwordInput = document.getElementById('password');
+
+emailInput.addEventListener('input', () => {
+  hideError();
+});
+
+passwordInput.addEventListener('input', () => {
+  hideError();
+});
+
+// Auto-focus email field
+window.addEventListener('load', () => {
+  emailInput.focus();
+});
+
+// Add network status indicator to DOM initially
+const networkStatus = document.getElementById('networkStatus');
+if (networkStatus) {
+  networkStatus.classList.add('hidden');
+}
+  </script>
+</body>
+</html>

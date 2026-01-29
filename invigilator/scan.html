@@ -1,0 +1,2808 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scan Students</title>
+  
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+  
+  <!-- Caching Service Worker -->
+  <script>
+    // Register Service Worker for caching
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function() {
+        navigator.serviceWorker.register('/sw.js').then(
+          function(registration) {
+            console.log('ServiceWorker registration successful with scope: ', registration.scope);
+          },
+          function(err) {
+            console.log('ServiceWorker registration failed: ', err);
+          }
+        );
+      });
+    }
+  </script>
+  
+  <!-- Voltbuilder/Cordova -->
+  <script>
+    // Wait for device ready event
+    document.addEventListener('deviceready', onDeviceReady, false);
+    
+    function onDeviceReady() {
+      console.log('Device ready. Cordova version:', device.cordova);
+      console.log('Platform:', device.platform);
+      console.log('Model:', device.model);
+      
+      // Initialize permissions and offline storage
+      initPermissions();
+      initOfflineStorage();
+    }
+    
+    async function initPermissions() {
+      try {
+        // Check for required plugins
+        if (typeof Camera !== 'undefined') {
+          console.log('Camera plugin available');
+        }
+        
+        if (typeof File !== 'undefined') {
+          console.log('File plugin available');
+        }
+        
+        // Request permissions on Android
+        if (device.platform === 'Android') {
+          const permissions = cordova.plugins.permissions;
+          if (permissions) {
+            const permissionList = [
+              permissions.CAMERA,
+              permissions.READ_EXTERNAL_STORAGE,
+              permissions.WRITE_EXTERNAL_STORAGE
+            ];
+            
+            permissions.requestPermissions(
+              permissionList,
+              function(status) {
+                if (status.hasPermission) {
+                  console.log('All permissions granted');
+                } else {
+                  console.log('Some permissions denied');
+                }
+              },
+              function(error) {
+                console.error('Permission error:', error);
+              }
+            );
+          }
+        }
+      } catch (error) {
+        console.error('Error initializing permissions:', error);
+      }
+    }
+    
+    function initOfflineStorage() {
+      // Check for SQLite plugin for offline storage
+      if (window.sqlitePlugin) {
+        console.log('SQLite plugin available for offline storage');
+        window.SCAN_DB = window.sqlitePlugin.openDatabase({
+          name: 'scan_cache.db',
+          location: 'default',
+          androidDatabaseImplementation: 2
+        });
+        createOfflineTables();
+      } else if (window.openDatabase) {
+        // Fallback to WebSQL
+        console.log('Using WebSQL for offline storage');
+        window.SCAN_DB = openDatabase('scan_cache', '1.0', 'Scan Cache Database', 5 * 1024 * 1024);
+        createOfflineTables();
+      } else {
+        console.log('Using localStorage for offline storage');
+      }
+    }
+    
+    function createOfflineTables() {
+      if (!window.SCAN_DB) return;
+      
+      window.SCAN_DB.transaction(function(tx) {
+        // Create tables for offline data
+        tx.executeSql(`
+          CREATE TABLE IF NOT EXISTS cached_students (
+            uid TEXT PRIMARY KEY,
+            data TEXT,
+            timestamp INTEGER,
+            search_index TEXT
+          )
+        `);
+        
+        tx.executeSql(`
+          CREATE TABLE IF NOT EXISTS cached_attendance (
+            id TEXT PRIMARY KEY,
+            student_id TEXT,
+            exam_id TEXT,
+            data TEXT,
+            timestamp INTEGER,
+            status TEXT,
+            synced INTEGER DEFAULT 0
+          )
+        `);
+        
+        tx.executeSql(`
+          CREATE TABLE IF NOT EXISTS cached_photos (
+            id TEXT PRIMARY KEY,
+            student_id TEXT,
+            exam_id TEXT,
+            data TEXT,
+            timestamp INTEGER,
+            synced INTEGER DEFAULT 0,
+            file_path TEXT
+          )
+        `);
+        
+        tx.executeSql(`
+          CREATE TABLE IF NOT EXISTS pending_sync (
+            id TEXT PRIMARY KEY,
+            table_name TEXT,
+            data TEXT,
+            operation TEXT,
+            timestamp INTEGER,
+            retry_count INTEGER DEFAULT 0
+          )
+        `);
+        
+        tx.executeSql(`
+          CREATE TABLE IF NOT EXISTS scan_cache (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            timestamp INTEGER,
+            expires INTEGER
+          )
+        `);
+      }, function(error) {
+        console.error('Error creating offline tables:', error);
+      });
+    }
+  </script>
+  
+  <style>
+    /* Toast styles */
+    .toast {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      padding: 16px 24px;
+      border-radius: 8px;
+      color: white;
+      font-weight: 500;
+      z-index: 1000;
+      animation: slideIn 0.3s ease;
+      max-width: 90%;
+    }
+    
+    .toast-success { background: #10b981; }
+    .toast-error { background: #ef4444; }
+    .toast-warning { background: #f59e0b; }
+    .toast-info { background: #3b82f6; }
+    .toast-offline { 
+      background: #6b7280;
+      top: 80px;
+    }
+    
+    @keyframes slideIn {
+      from {
+        transform: translateX(100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+    
+    /* Loading overlay */
+    .loading-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(255, 255, 255, 0.9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    
+    .spinner {
+      border: 3px solid rgba(99, 102, 241, 0.3);
+      border-radius: 50%;
+      border-top: 3px solid #6366f1;
+      width: 40px;
+      height: 40px;
+      animation: spin 1s linear infinite;
+    }
+    
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    
+    .scan-animation {
+      animation: scanPulse 2s ease-in-out infinite;
+    }
+    
+    @keyframes scanPulse {
+      0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.4); }
+      70% { box-shadow: 0 0 0 20px rgba(59, 130, 246, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+    }
+    
+    /* Offline indicator */
+    .offline-indicator {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #6b7280;
+      color: white;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 100;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+      animation: slideDown 0.3s ease;
+    }
+    
+    @keyframes slideDown {
+      from {
+        transform: translateX(-50%) translateY(-100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+      }
+    }
+    
+    /* Cache indicator */
+    .cache-indicator {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #10b981;
+      color: white;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 100;
+      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);
+      animation: slideUp 0.3s ease;
+    }
+    
+    @keyframes slideUp {
+      from {
+        transform: translateY(100%);
+        opacity: 0;
+      }
+      to {
+        transform: translateY(0);
+        opacity: 1;
+      }
+    }
+    
+    /* Modal Styles */
+    .modal {
+      display: none;
+      position: fixed;
+      z-index: 1000;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      background-color: rgba(0,0,0,0.5);
+    }
+    
+    .modal-content {
+      background-color: white;
+      margin: 10% auto;
+      padding: 0;
+      border-radius: 12px;
+      width: 90%;
+      max-width: 500px;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+    
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    
+    .modal-body {
+      padding: 20px;
+    }
+    
+    .modal-footer {
+      padding: 16px 20px;
+      border-top: 1px solid #e5e7eb;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    
+    .camera-preview {
+      width: 100%;
+      height: 300px;
+      background-color: #000;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 15px;
+    }
+    
+    .camera-preview video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    
+    .btn {
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.3s;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    
+    .btn-primary {
+      background-color: #3b82f6;
+      color: white;
+    }
+    
+    .btn-primary:hover {
+      background-color: #2563eb;
+    }
+    
+    .btn-secondary {
+      background-color: #6b7280;
+      color: white;
+    }
+    
+    .btn-secondary:hover {
+      background-color: #4b5563;
+    }
+    
+    .btn-success {
+      background-color: #10b981;
+      color: white;
+    }
+    
+    .btn-success:hover {
+      background-color: #059669;
+    }
+    
+    .btn-danger {
+      background-color: #ef4444;
+      color: white;
+    }
+    
+    .btn-danger:hover {
+      background-color: #dc2626;
+    }
+    
+    .btn-offline {
+      background-color: #6b7280;
+      color: white;
+    }
+    
+    .btn-offline:hover {
+      background-color: #4b5563;
+    }
+    
+    .btn-block {
+      display: block;
+      width: 100%;
+    }
+    
+    .option-card {
+      padding: 20px;
+      border: 2px solid #e5e7eb;
+      border-radius: 10px;
+      margin-bottom: 15px;
+      cursor: pointer;
+      transition: all 0.3s;
+    }
+    
+    .option-card:hover {
+      border-color: #3b82f6;
+      background-color: #f0f9ff;
+    }
+    
+    .option-card i {
+      font-size: 24px;
+      margin-bottom: 10px;
+      color: #3b82f6;
+    }
+    
+    .file-list {
+      max-height: 300px;
+      overflow-y: auto;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+    }
+    
+    .file-item {
+      padding: 12px 15px;
+      border-bottom: 1px solid #e5e7eb;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+    }
+    
+    .file-item:hover {
+      background-color: #f9fafb;
+    }
+    
+    .file-item:last-child {
+      border-bottom: none;
+    }
+    
+    .file-icon {
+      font-size: 20px;
+      color: #6b7280;
+    }
+    
+    .file-info {
+      flex: 1;
+    }
+    
+    .file-name {
+      font-weight: 500;
+      color: #1f2937;
+    }
+    
+    .file-size {
+      font-size: 12px;
+      color: #6b7280;
+    }
+    
+    /* Offline status */
+    .offline-badge {
+      background: #6b7280;
+      color: white;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    
+    .cache-badge {
+      background: #10b981;
+      color: white;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    
+    /* Student card offline status */
+    .student-card.offline {
+      border-left: 4px solid #6b7280;
+      background: linear-gradient(to right, #f3f4f6, #ffffff);
+    }
+    
+    .student-card.cached {
+      border-left: 4px solid #10b981;
+      background: linear-gradient(to right, #f0fff4, #ffffff);
+    }
+    
+    /* Connection status */
+    .connection-status {
+      position: fixed;
+      bottom: 10px;
+      left: 10px;
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      z-index: 100;
+    }
+    
+    .connection-online {
+      background: #10b981;
+      color: white;
+    }
+    
+    .connection-offline {
+      background: #ef4444;
+      color: white;
+    }
+    
+    /* Sync indicator */
+    .sync-indicator {
+      position: fixed;
+      bottom: 60px;
+      right: 20px;
+      background: #3b82f6;
+      color: white;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      z-index: 100;
+      box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
+      cursor: pointer;
+    }
+    
+    /* Data age indicator */
+    .data-age {
+      font-size: 10px;
+      color: #6b7280;
+      margin-top: 2px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    
+    /* Critical data warning */
+    .critical-warning {
+      background: linear-gradient(to right, #fef3c7, #fff);
+      border: 1px solid #f59e0b;
+      border-left: 4px solid #f59e0b;
+    }
+    
+    /* Pending sync badge */
+    .pending-sync {
+      animation: pulse 2s infinite;
+    }
+    
+    @keyframes pulse {
+      0% { opacity: 1; }
+      50% { opacity: 0.5; }
+      100% { opacity: 1; }
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <!-- Toast Container -->
+  <div id="toastContainer"></div>
+  
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="spinner"></div>
+  </div>
+  
+  <!-- Offline Indicator -->
+  <div id="offlineIndicator" class="offline-indicator hidden">
+    <i class="fas fa-wifi-slash"></i>
+    <span>You are offline - Using cached data</span>
+  </div>
+  
+  <!-- Connection Status -->
+  <div id="connectionStatus" class="connection-status hidden">
+    <span>Online</span>
+  </div>
+  
+  <!-- Sync Indicator -->
+  <div id="syncIndicator" class="sync-indicator hidden" onclick="forceSync()">
+    <i class="fas fa-sync-alt"></i>
+    <span>Sync Now (<span id="pendingCount">0</span>)</span>
+  </div>
+
+  <!-- Camera Modal -->
+  <div id="cameraModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="text-lg font-semibold text-gray-800">Take Photo</h2>
+        <button onclick="closeCameraModal()" class="text-gray-400 hover:text-gray-600">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="cameraPreview" class="camera-preview">
+          <!-- Camera preview will be inserted here -->
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <button onclick="capturePhoto()" class="btn btn-success">
+            <i class="fas fa-camera"></i> Capture
+          </button>
+          <button onclick="switchCamera()" class="btn btn-secondary">
+            <i class="fas fa-sync-alt"></i> Switch Camera
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Document Upload Modal -->
+  <div id="uploadModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="text-lg font-semibold text-gray-800">Upload Document</h2>
+        <button onclick="closeUploadModal()" class="text-gray-400 hover:text-gray-600">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="space-y-3">
+          <div class="option-card" onclick="openCameraForDocument()">
+            <div class="text-center">
+              <i class="fas fa-camera"></i>
+              <h3 class="font-medium text-gray-800">Take Photo</h3>
+              <p class="text-sm text-gray-600">Use camera to capture document</p>
+            </div>
+          </div>
+          
+          <div class="option-card" onclick="chooseFileFromGallery()">
+            <div class="text-center">
+              <i class="fas fa-image"></i>
+              <h3 class="font-medium text-gray-800">Choose from Gallery</h3>
+              <p class="text-sm text-gray-600">Select image from gallery</p>
+            </div>
+          </div>
+          
+          <div class="option-card" onclick="chooseFile()">
+            <div class="text-center">
+              <i class="fas fa-folder-open"></i>
+              <h3 class="font-medium text-gray-800">Choose File</h3>
+              <p class="text-sm text-gray-600">Select any file from device</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- File Browser Modal -->
+  <div id="fileModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="text-lg font-semibold text-gray-800">Select File</h2>
+        <button onclick="closeFileModal()" class="text-gray-400 hover:text-gray-600">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="fileList" class="file-list">
+          <!-- Files will be listed here -->
+        </div>
+        <button onclick="browseFiles()" class="btn btn-primary btn-block mt-4">
+          <i class="fas fa-folder-plus"></i> Browse Files
+        </button>
+      </div>
+    </div>
+  </div>
+  
+  <!-- Offline Cache Modal -->
+  <div id="offlineCacheModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="text-lg font-semibold text-gray-800">Offline Cache Status</h2>
+        <button onclick="closeOfflineCacheModal()" class="text-gray-400 hover:text-gray-600">
+          <i class="fas fa-times"></i>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="space-y-4">
+          <div class="p-4 bg-blue-50 border border-blue-200 rounded-lg">
+            <h3 class="font-medium text-blue-800 mb-2">Cached Students</h3>
+            <div class="flex justify-between items-center">
+              <span class="text-sm text-blue-700">Total Students:</span>
+              <span class="font-bold text-blue-800" id="cachedStudentsCount">0</span>
+            </div>
+            <div class="flex justify-between items-center mt-2">
+              <span class="text-sm text-blue-700">Cache Age:</span>
+              <span class="text-sm text-blue-800" id="studentsCacheAge">--</span>
+            </div>
+          </div>
+          
+          <div class="p-4 bg-green-50 border border-green-200 rounded-lg">
+            <h3 class="font-medium text-green-800 mb-2">Pending Sync</h3>
+            <div class="space-y-2">
+              <div class="flex justify-between items-center">
+                <span class="text-sm text-green-700">Attendance Records:</span>
+                <span class="font-bold text-green-800" id="pendingAttendance">0</span>
+              </div>
+              <div class="flex justify-between items-center">
+                <span class="text-sm text-green-700">Student Photos:</span>
+                <span class="font-bold text-green-800" id="pendingPhotos">0</span>
+              </div>
+              <div class="flex justify-between items-center">
+                <span class="text-sm text-green-700">Total Pending:</span>
+                <span class="font-bold text-green-800" id="totalPending">0</span>
+              </div>
+            </div>
+          </div>
+          
+          <div class="p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
+            <h3 class="font-medium text-yellow-800 mb-2">Cache Management</h3>
+            <div class="space-y-2">
+              <button onclick="syncPendingItems()" class="w-full btn btn-primary">
+                <i class="fas fa-sync-alt mr-2"></i>Sync Pending Items
+              </button>
+              <button onclick="prefetchStudentData()" class="w-full btn btn-secondary">
+                <i class="fas fa-download mr-2"></i>Prefetch Student Data
+              </button>
+              <button onclick="clearOfflineCache()" class="w-full btn btn-danger">
+                <i class="fas fa-trash-alt mr-2"></i>Clear All Cache
+              </button>
+            </div>
+          </div>
+          
+          <div class="p-4 bg-gray-50 border border-gray-200 rounded-lg">
+            <h3 class="font-medium text-gray-800 mb-2">Storage Status</h3>
+            <div class="space-y-1">
+              <div class="flex justify-between items-center">
+                <span class="text-sm text-gray-700">Used Storage:</span>
+                <span class="text-sm text-gray-800" id="storageUsed">--</span>
+              </div>
+              <div class="flex justify-between items-center">
+                <span class="text-sm text-gray-700">Available:</span>
+                <span class="text-sm text-gray-800" id="storageAvailable">--</span>
+              </div>
+              <div class="w-full bg-gray-200 rounded-full h-2.5 mt-2">
+                <div id="storageBar" class="bg-blue-600 h-2.5 rounded-full" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Header -->
+  <header class="bg-white shadow">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex justify-between items-center py-4">
+        <div class="flex items-center">
+          <a href="profile.html" class="mr-4">
+            <i class="fas fa-arrow-left text-gray-600 hover:text-blue-600"></i>
+          </a>
+          <h1 class="text-xl font-bold text-gray-800">Student Scanning</h1>
+          <button onclick="showOfflineCacheModal()" class="ml-2 px-2 py-1 text-xs bg-gray-100 hover:bg-gray-200 text-gray-600 rounded-lg">
+            <i class="fas fa-database mr-1"></i>Cache
+          </button>
+        </div>
+        
+        <div class="flex items-center space-x-4">
+          <span class="text-sm text-gray-600" id="currentExamIndicator"></span>
+          
+          <!-- Quick Actions -->
+          <div class="flex space-x-2">
+           
+            <button onclick="showOfflineScans()" class="bg-gray-600 hover:bg-gray-700 text-white px-3 py-1 rounded-lg text-sm flex items-center">
+              <i class="fas fa-history mr-2"></i>History
+            </button>
+          </div>
+          
+          <div class="relative">
+            <button onclick="toggleMenu()" class="flex items-center space-x-2 focus:outline-none">
+              <div class="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center overflow-hidden">
+                <i class="fas fa-user text-blue-600" id="headerProfileIcon"></i>
+                <img id="headerProfileImage" src="" alt="Profile" class="w-full h-full object-cover hidden">
+              </div>
+              <span class="text-sm font-medium text-gray-700 hidden md:inline" id="headerName">Loading...</span>
+              <i class="fas fa-chevron-down text-gray-400 text-xs"></i>
+            </button>
+            
+            <div id="userMenu" class="hidden absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg py-1 z-10">
+              <a href="profile.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-user-circle mr-2"></i>My Profile
+              </a>
+              <a href="scan.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-qrcode mr-2"></i>Scan Students
+              </a>
+              <a href="pair.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-link mr-2"></i>Pair Booklets
+              </a>
+              <a href="end-exam.html" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i class="fas fa-sign-out-alt mr-2"></i>End Exam
+              </a>
+              <div class="border-t border-gray-100"></div>
+              <button onclick="openUploadModal()" class="block w-full text-left px-4 py-2 text-sm text-blue-600 hover:bg-gray-100">
+                <i class="fas fa-file-upload mr-2"></i>Upload Documents
+              </button>
+              <button onclick="showOfflineCacheModal()" class="block w-full text-left px-4 py-2 text-sm text-green-600 hover:bg-gray-100">
+                <i class="fas fa-database mr-2"></i>Cache Status
+              </button>
+              <button onclick="checkDeviceInfo()" class="block w-full text-left px-4 py-2 text-sm text-purple-600 hover:bg-gray-100">
+                <i class="fas fa-mobile-alt mr-2"></i>Device Info
+              </button>
+              <button onclick="logout()" class="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100">
+                <i class="fas fa-sign-out-alt mr-2"></i>Logout
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-6xl mx-auto py-8 px-4">
+    <!-- Exam Info Card -->
+    <div class="bg-gradient-to-r from-blue-600 to-blue-800 text-white rounded-xl p-6 mb-6">
+      <div class="flex flex-col md:flex-row justify-between items-start md:items-center">
+        <div>
+          <div class="flex items-center">
+            <h2 class="text-xl font-bold" id="examCourseCode">Loading...</h2>
+            <span id="examCacheStatus" class="ml-2 text-xs bg-white/20 px-2 py-1 rounded-full hidden">
+              <i class="fas fa-database mr-1"></i>Cached
+            </span>
+          </div>
+          <p class="text-blue-100 mt-1" id="examCourseTitle">Loading...</p>
+          <div class="flex items-center space-x-4 mt-3">
+            <span class="text-sm">
+              <i class="fas fa-calendar-alt mr-1"></i>
+              <span id="examDate">-</span>
+            </span>
+            <span class="text-sm">
+              <i class="fas fa-clock mr-1"></i>
+              <span id="examTime">-</span>
+            </span>
+            <span class="text-sm">
+              <i class="fas fa-building mr-1"></i>
+              <span id="examVenue">-</span>
+            </span>
+          </div>
+          <div id="examDataAge" class="text-xs text-blue-200 mt-2"></div>
+        </div>
+        <div class="mt-4 md:mt-0 text-center">
+          <div class="flex items-center justify-center">
+            <div class="text-2xl font-bold" id="attendanceCount">0</div>
+            <button onclick="showOfflineAttendance()" class="ml-2 text-sm bg-white/20 hover:bg-white/30 px-2 py-1 rounded">
+              <i class="fas fa-eye"></i>
+            </button>
+          </div>
+          <div class="text-sm text-blue-200">Students Signed In</div>
+          <div id="attendanceCacheStatus" class="text-xs text-blue-300 mt-1"></div>
+        </div>
+      </div>
+    </div>
+    
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Left Column: Scanning Interface -->
+      <div class="lg:col-span-2">
+        <div class="bg-white rounded-lg shadow overflow-hidden">
+          <div class="px-6 py-4 border-b">
+            <div class="flex justify-between items-center">
+              <div>
+                <h2 class="text-lg font-semibold text-gray-800">Scan Student Card</h2>
+                <p class="text-sm text-gray-600">Use RFID scanner or manual input</p>
+              </div>
+              <div class="flex space-x-2">
+                <button onclick="prefetchStudentData()" class="text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 px-2 py-1 rounded">
+                  <i class="fas fa-download mr-1"></i>Prefetch
+                </button>
+                <button onclick="clearScanCache()" class="text-xs bg-red-100 hover:bg-red-200 text-red-700 px-2 py-1 rounded">
+                  <i class="fas fa-trash-alt mr-1"></i>Clear
+                </button>
+              </div>
+            </div>
+          </div>
+          
+          <div class="p-6">
+            <!-- Connection Status -->
+            <div id="connectionAlert" class="hidden mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+              <div class="flex items-center">
+                <i class="fas fa-exclamation-triangle text-yellow-600 mr-2"></i>
+                <span class="text-sm text-yellow-700">You are offline. Scanning in offline mode.</span>
+              </div>
+            </div>
+            
+            <!-- Camera Button -->
+            <div class="text-center mb-6">
+              <button onclick="openCameraModal()" class="bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded-lg font-medium inline-flex items-center">
+                <i class="fas fa-camera mr-2"></i>
+                Open Camera for Student Photo
+              </button>
+              <p class="text-xs text-gray-500 mt-2">Photos are cached locally and synced when online</p>
+            </div>
+            
+            <!-- Scanning Area -->
+            <div class="text-center mb-8">
+              <div class="w-40 h-40 mx-auto mb-6 rounded-full border-4 border-dashed border-blue-400 flex items-center justify-center scan-animation">
+                <i class="fas fa-rss text-blue-400 text-5xl"></i>
+              </div>
+              <p class="text-gray-600 mb-4">Ready to scan student cards...</p>
+              
+              <!-- Manual Input -->
+              <div class="max-w-md mx-auto">
+                <label class="block text-sm font-medium text-gray-700 mb-2">
+                  Or enter card number manually:
+                </label>
+                <div class="flex">
+                  <input 
+                    type="text"
+                     
+                    id="manualCardInput"
+                    class="flex-1 border border-gray-300 rounded-l-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    placeholder="Enter card number (refId)"
+                    autocomplete="off"
+                    disabled
+                  >
+                  <button 
+                    onclick="scanManualCard()"
+                    class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-r-lg font-medium"
+                  >
+                    Scan
+                  </button>
+                </div>
+                <div class="flex items-center justify-between mt-2">
+                  <p class="text-xs text-gray-500">
+                    Press Enter after typing or click Scan button
+                  </p>
+                  <span id="scanCacheStatus" class="text-xs text-gray-500">
+                    <i class="fas fa-database mr-1"></i>Cache: <span id="cachedStudents">0</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+            
+            <!-- Recent Scans -->
+            <div class="mt-8">
+              <div class="flex justify-between items-center mb-4">
+                <h3 class="font-medium text-gray-700">Recent Scans</h3>
+                <button onclick="showOfflineScans()" class="text-xs text-blue-600 hover:text-blue-800">
+                  <i class="fas fa-history mr-1"></i>View All
+                </button>
+              </div>
+              <div id="recentScans" class="space-y-3 max-h-64 overflow-y-auto">
+                <!-- Scans will be loaded here -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      
+      <!-- Right Column: Student Details -->
+      <div>
+        <div class="bg-white rounded-lg shadow overflow-hidden sticky top-6">
+          <div class="px-6 py-4 border-b bg-green-50">
+            <div class="flex justify-between items-center">
+              <div>
+                <h2 class="text-lg font-semibold text-green-800">Student Details</h2>
+                <p class="text-sm text-green-600">Scanned student information</p>
+              </div>
+              <span id="studentCacheStatus" class="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full hidden">
+                <i class="fas fa-database mr-1"></i>Cached
+              </span>
+            </div>
+          </div>
+          
+          <div class="p-6">
+            <div id="studentDetails" class="text-center py-8">
+              <div class="w-20 h-20 rounded-full bg-gray-100 flex items-center justify-center mx-auto mb-4">
+                <i class="fas fa-user text-gray-400 text-3xl"></i>
+              </div>
+              <p class="text-gray-500">Scan a student card to view details</p>
+              <p class="text-xs text-gray-400 mt-2">
+                Works offline with cached student data
+              </p>
+            </div>
+            
+            <!-- Student Photo Preview -->
+            <div id="studentPhotoSection" class="hidden mb-6">
+              <div class="flex justify-between items-center mb-3">
+                <h4 class="font-medium text-gray-700">Student Photo</h4>
+                <span id="photoSyncStatus" class="text-xs text-gray-500">
+                  <i class="fas fa-check-circle text-green-500 mr-1"></i>Saved locally
+                </span>
+              </div>
+              <div id="studentPhotoContainer" class="border-2 border-dashed border-gray-300 rounded-lg p-4 text-center">
+                <img id="studentPhoto" src="" alt="Student Photo" class="w-32 h-32 rounded-lg mx-auto mb-3 hidden object-cover">
+                <button onclick="takePhotoForStudent()" class="btn btn-primary">
+                  <i class="fas fa-camera mr-2"></i>Take Student Photo
+                </button>
+                <p class="text-xs text-gray-500 mt-2">Photo cached locally for offline use</p>
+              </div>
+            </div>
+            
+            <!-- Actions -->
+            <div id="studentActions" class="hidden mt-6 space-y-3">
+              <button 
+                onclick="recordTimeIn()"
+                id="timeInBtn"
+                class="w-full bg-green-600 hover:bg-green-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-sign-in-alt mr-2"></i>
+                Record Time In
+              </button>
+              
+              <button 
+                onclick="viewStudentCourses()"
+                class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-book mr-2"></i>
+                View Registered Courses
+              </button>
+              
+              <button 
+                onclick="attachStudentDocument()"
+                class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-paperclip mr-2"></i>
+                Attach Document
+              </button>
+              
+              <button 
+                onclick="saveStudentOffline()"
+                id="saveOfflineBtn"
+                class="w-full btn-offline py-3 rounded-lg font-medium flex items-center justify-center"
+              >
+                <i class="fas fa-save mr-2"></i>
+                Save for Offline
+              </button>
+            </div>
+          </div>
+        </div>
+        
+        <!-- Offline Status Card -->
+        <div class="bg-white rounded-lg shadow mt-6 p-4">
+          <h3 class="font-medium text-gray-700 mb-3">Offline Status</h3>
+          <div class="space-y-2">
+            <div class="flex justify-between items-center">
+              <span class="text-sm text-gray-600">Network Status:</span>
+              <span id="networkStatus" class="text-sm font-medium text-green-600">Online</span>
+            </div>
+            <div class="flex justify-between items-center">
+              <span class="text-sm text-gray-600">Cached Students:</span>
+              <span id="offlineStudentsCount" class="text-sm font-medium">0</span>
+            </div>
+            <div class="flex justify-between items-center">
+              <span class="text-sm text-gray-600">Pending Sync:</span>
+              <span id="offlinePendingCount" class="text-sm font-medium">0</span>
+            </div>
+            <button onclick="showOfflineCacheModal()" class="w-full mt-3 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 py-2 rounded">
+              <i class="fas fa-cog mr-1"></i>Manage Cache
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/auth.js"></script>
+  <script src="js/common.js"></script>
+  
+  <script>
+    // ================= ENHANCED CACHE SYSTEM =================
+    
+    // Global variables
+    let currentStudent = null;
+    let currentInvigilator = null;
+    let currentExam = null;
+    let recentScans = [];
+    let cameraStream = null;
+    let currentCamera = 'back';
+    let capturedPhotos = [];
+    let isOnline = navigator.onLine;
+    
+    // Cache System
+    class ScanCacheSystem {
+      constructor() {
+        this.CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 hours
+        this.OFFLINE_ATTENDANCE_KEY = 'offline_attendance';
+        this.OFFLINE_PHOTOS_KEY = 'offline_photos';
+        this.OFFLINE_SCANS_KEY = 'offline_scans';
+        this.STUDENT_CACHE_KEY = 'cached_students';
+        this.isOnline = navigator.onLine;
+        this.init();
+      }
+      
+      init() {
+        this.updateConnectionStatus();
+        this.initConnectionListeners();
+        this.loadOfflineData();
+        this.cleanupExpiredCache();
+      }
+      
+      initConnectionListeners() {
+        window.addEventListener('online', () => {
+          this.isOnline = true;
+          this.updateConnectionStatus();
+          this.syncPendingData();
+        });
+        
+        window.addEventListener('offline', () => {
+          this.isOnline = false;
+          this.updateConnectionStatus();
+        });
+        
+        // Update initially
+        this.updateConnectionStatus();
+      }
+      
+      updateConnectionStatus() {
+        const offlineIndicator = document.getElementById('offlineIndicator');
+        const connectionAlert = document.getElementById('connectionAlert');
+        const networkStatus = document.getElementById('networkStatus');
+        
+        this.isOnline = navigator.onLine;
+        
+        if (this.isOnline) {
+          if (offlineIndicator) offlineIndicator.classList.add('hidden');
+          if (connectionAlert) connectionAlert.classList.add('hidden');
+          if (networkStatus) {
+            networkStatus.textContent = 'Online';
+            networkStatus.className = 'text-sm font-medium text-green-600';
+          }
+        } else {
+          if (offlineIndicator) offlineIndicator.classList.remove('hidden');
+          if (connectionAlert) connectionAlert.classList.remove('hidden');
+          if (networkStatus) {
+            networkStatus.textContent = 'Offline';
+            networkStatus.className = 'text-sm font-medium text-red-600';
+          }
+        }
+      }
+      
+      // Cache student data
+      cacheStudent(student) {
+        try {
+          if (!student || !student.uid) return false;
+          
+          const cacheKey = `student_${student.uid}`;
+          const cacheData = {
+            data: student,
+            timestamp: Date.now(),
+            expires: Date.now() + this.CACHE_DURATION
+          };
+          
+          localStorage.setItem(cacheKey, JSON.stringify(cacheData));
+          
+          // Also store in index for quick search
+          this.updateStudentIndex(student);
+          
+          console.log('Student cached:', student.uid);
+          return true;
+        } catch (error) {
+          console.error('Error caching student:', error);
+          return false;
+        }
+      }
+      
+      // Get cached student
+      getCachedStudent(uid) {
+        try {
+          const cacheKey = `student_${uid}`;
+          const cached = localStorage.getItem(cacheKey);
+          
+          if (!cached) return null;
+          
+          const cacheData = JSON.parse(cached);
+          
+          // Check if cache is expired
+          if (Date.now() > cacheData.expires) {
+            localStorage.removeItem(cacheKey);
+            return null;
+          }
+          
+          console.log('Cache hit for student:', uid);
+          return cacheData.data;
+        } catch (error) {
+          console.error('Error getting cached student:', error);
+          return null;
+        }
+      }
+      
+      // Search student by card number
+      findStudentByCard(cardNumber) {
+        try {
+          const index = this.getStudentIndex();
+          return index.find(student => 
+            student.refId === cardNumber || 
+            student.registrationNumber === cardNumber
+          );
+        } catch (error) {
+          console.error('Error searching student:', error);
+          return null;
+        }
+      }
+      
+      // Update student search index
+      updateStudentIndex(student) {
+        try {
+          const index = this.getStudentIndex();
+          
+          // Remove existing entry if any
+          const existingIndex = index.findIndex(s => s.uid === student.uid);
+          if (existingIndex !== -1) {
+            index.splice(existingIndex, 1);
+          }
+          
+          // Add new entry
+          index.push({
+            uid: student.uid,
+            refId: student.refId,
+            registrationNumber: student.registrationNumber,
+            fullname: student.fullname,
+            timestamp: Date.now()
+          });
+          
+          // Keep only last 1000 entries
+          if (index.length > 1000) {
+            index.splice(0, index.length - 1000);
+          }
+          
+          localStorage.setItem('student_index', JSON.stringify(index));
+        } catch (error) {
+          console.error('Error updating student index:', error);
+        }
+      }
+      
+      getStudentIndex() {
+        try {
+          const index = localStorage.getItem('student_index');
+          return index ? JSON.parse(index) : [];
+        } catch (error) {
+          console.error('Error getting student index:', error);
+          return [];
+        }
+      }
+      
+      // Cache attendance record
+      cacheAttendance(attendanceData) {
+        try {
+          if (!this.isOnline) {
+            // Store offline for sync later
+            const pending = this.getPendingAttendance();
+            attendanceData.id = `offline_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+            attendanceData.offline = true;
+            attendanceData.synced = false;
+            attendanceData.timestamp = Date.now();
+            
+            pending.push(attendanceData);
+            localStorage.setItem(this.OFFLINE_ATTENDANCE_KEY, JSON.stringify(pending));
+            
+            this.updatePendingCount();
+            return attendanceData.id;
+          }
+          return null;
+        } catch (error) {
+          console.error('Error caching attendance:', error);
+          return null;
+        }
+      }
+      
+      // Get pending attendance
+      getPendingAttendance() {
+        try {
+          const pending = localStorage.getItem(this.OFFLINE_ATTENDANCE_KEY);
+          return pending ? JSON.parse(pending) : [];
+        } catch (error) {
+          console.error('Error getting pending attendance:', error);
+          return [];
+        }
+      }
+      
+      // Cache student photo
+      cachePhoto(photoData) {
+        try {
+          const photos = this.getCachedPhotos();
+          photoData.id = `photo_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+          photoData.offline = true;
+          photoData.synced = !this.isOnline;
+          photoData.timestamp = Date.now();
+          
+          photos.push(photoData);
+          localStorage.setItem(this.OFFLINE_PHOTOS_KEY, JSON.stringify(photos));
+          
+          this.updatePendingCount();
+          return photoData.id;
+        } catch (error) {
+          console.error('Error caching photo:', error);
+          return null;
+        }
+      }
+      
+      // Get cached photos
+      getCachedPhotos() {
+        try {
+          const photos = localStorage.getItem(this.OFFLINE_PHOTOS_KEY);
+          return photos ? JSON.parse(photos) : [];
+        } catch (error) {
+          console.error('Error getting cached photos:', error);
+          return [];
+        }
+      }
+      
+      // Cache scan record
+      cacheScan(scanData) {
+        try {
+          const scans = this.getCachedScans();
+          scanData.timestamp = Date.now();
+          scanData.offline = !this.isOnline;
+          
+          scans.unshift(scanData);
+          
+          // Keep only last 100 scans
+          if (scans.length > 100) {
+            scans.splice(100);
+          }
+          
+          localStorage.setItem(this.OFFLINE_SCANS_KEY, JSON.stringify(scans));
+          return true;
+        } catch (error) {
+          console.error('Error caching scan:', error);
+          return false;
+        }
+      }
+      
+      // Get cached scans
+      getCachedScans() {
+        try {
+          const scans = localStorage.getItem(this.OFFLINE_SCANS_KEY);
+          return scans ? JSON.parse(scans) : [];
+        } catch (error) {
+          console.error('Error getting cached scans:', error);
+          return [];
+        }
+      }
+      
+      // Load offline data on startup
+      loadOfflineData() {
+        this.updateUIFromCache();
+        this.updatePendingCount();
+      }
+      
+      // Update UI from cache
+      updateUIFromCache() {
+        // Update cached students count
+        const index = this.getStudentIndex();
+        const cachedStudents = document.getElementById('cachedStudents');
+        const offlineStudentsCount = document.getElementById('offlineStudentsCount');
+        
+        if (cachedStudents) cachedStudents.textContent = index.length;
+        if (offlineStudentsCount) offlineStudentsCount.textContent = index.length;
+        
+        // Update recent scans from cache
+        const scans = this.getCachedScans();
+        this.displayRecentScans(scans.slice(0, 5));
+      }
+      
+      // Update pending count display
+      updatePendingCount() {
+        const pendingAttendance = this.getPendingAttendance().length;
+        const pendingPhotos = this.getCachedPhotos().filter(p => !p.synced).length;
+        const totalPending = pendingAttendance + pendingPhotos;
+        
+        const pendingCount = document.getElementById('pendingCount');
+        const offlinePendingCount = document.getElementById('offlinePendingCount');
+        
+        if (pendingCount) pendingCount.textContent = totalPending;
+        if (offlinePendingCount) offlinePendingCount.textContent = totalPending;
+        
+        // Show/hide sync indicator
+        const syncIndicator = document.getElementById('syncIndicator');
+        if (syncIndicator) {
+          if (totalPending > 0 && this.isOnline) {
+            syncIndicator.classList.remove('hidden');
+          } else {
+            syncIndicator.classList.add('hidden');
+          }
+        }
+      }
+      
+      // Cleanup expired cache
+      cleanupExpiredCache() {
+        const now = Date.now();
+        const expiredKeys = [];
+        
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          
+          if (key.startsWith('student_')) {
+            try {
+              const item = JSON.parse(localStorage.getItem(key));
+              if (item.expires && now > item.expires) {
+                expiredKeys.push(key);
+              }
+            } catch (e) {
+              // Ignore parse errors
+            }
+          }
+        }
+        
+        expiredKeys.forEach(key => localStorage.removeItem(key));
+        
+        if (expiredKeys.length > 0) {
+          console.log(`Cleaned up ${expiredKeys.length} expired cache entries`);
+        }
+        
+        return expiredKeys.length;
+      }
+      
+      // Sync pending data when online
+      async syncPendingData() {
+        if (!this.isOnline) return;
+        
+        const pendingAttendance = this.getPendingAttendance();
+        const pendingPhotos = this.getCachedPhotos().filter(p => !p.synced);
+        
+        if (pendingAttendance.length === 0 && pendingPhotos.length === 0) {
+          return;
+        }
+        
+        showToast(`Syncing ${pendingAttendance.length + pendingPhotos.length} pending items...`, 'info');
+        
+        let successCount = 0;
+        let errorCount = 0;
+        
+        // Sync attendance
+        for (const attendance of pendingAttendance) {
+          try {
+            await this.syncAttendance(attendance);
+            successCount++;
+          } catch (error) {
+            console.error('Error syncing attendance:', error);
+            errorCount++;
+          }
+        }
+        
+        // Sync photos
+        for (const photo of pendingPhotos) {
+          try {
+            await this.syncPhoto(photo);
+            successCount++;
+          } catch (error) {
+            console.error('Error syncing photo:', error);
+            errorCount++;
+          }
+        }
+        
+        this.updatePendingCount();
+        
+        if (successCount > 0) {
+          showToast(`Synced ${successCount} items successfully`, 'success');
+        }
+        if (errorCount > 0) {
+          showToast(`Failed to sync ${errorCount} items`, 'error');
+        }
+      }
+      
+      // Sync attendance to Firebase
+      async syncAttendance(attendance) {
+        // Remove offline flag before saving
+        delete attendance.offline;
+        delete attendance.id;
+        
+        // Save to Firebase
+        const attendanceRef = db.ref('attendances').push();
+        await attendanceRef.set(attendance);
+        
+        // Remove from pending
+        const pending = this.getPendingAttendance();
+        const newPending = pending.filter(a => 
+          !(a.studentId === attendance.studentId && 
+            a.examCode === attendance.examCode && 
+            Math.abs(new Date(a.timestamp) - new Date(attendance.timestamp)) < 1000)
+        );
+        
+        localStorage.setItem(this.OFFLINE_ATTENDANCE_KEY, JSON.stringify(newPending));
+      }
+      
+      // Sync photo to Firebase
+      async syncPhoto(photo) {
+        // Save to Firebase
+        const photoRef = db.ref('student_photos').push();
+        await photoRef.set(photo);
+        
+        // Mark as synced in cache
+        const photos = this.getCachedPhotos();
+        const updatedPhotos = photos.map(p => {
+          if (p.id === photo.id) {
+            p.synced = true;
+          }
+          return p;
+        });
+        
+        localStorage.setItem(this.OFFLINE_PHOTOS_KEY, JSON.stringify(updatedPhotos));
+      }
+      
+      // Display recent scans
+      displayRecentScans(scans) {
+        const recentScansContainer = document.getElementById('recentScans');
+        
+        if (!scans || scans.length === 0) {
+          recentScansContainer.innerHTML = `
+            <div class="text-center py-4 text-gray-500">
+              <p>No recent scans</p>
+            </div>
+          `;
+          return;
+        }
+        
+        let html = '';
+        scans.forEach(scan => {
+          const statusColor = scan.status === 'signed-in' ? 'bg-green-100 text-green-800' :
+                             scan.status === 'offline' ? 'bg-gray-100 text-gray-800' :
+                             'bg-blue-100 text-blue-800';
+          
+          const offlineBadge = scan.offline ? 
+            '<span class="ml-1 text-xs text-gray-500"><i class="fas fa-database"></i></span>' : '';
+          
+          html += `
+            <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg student-card ${scan.offline ? 'offline' : ''}">
+              <div class="flex-1 min-w-0">
+                <div class="flex justify-between items-start">
+                  <div>
+                    <p class="font-medium text-gray-800 truncate">${scan.name}</p>
+                    <p class="text-xs text-gray-500">${scan.regNumber}</p>
+                  </div>
+                  <span class="ml-2 px-2 py-1 text-xs rounded-full ${statusColor}">
+                    ${scan.status === 'signed-in' ? 'Signed In' : 
+                      scan.status === 'offline' ? 'Offline' : 'Scanned'}
+                    ${offlineBadge}
+                  </span>
+                </div>
+                <div class="flex items-center mt-1">
+                  <span class="text-xs text-gray-500 mr-3">
+                    <i class="fas fa-id-card mr-1"></i>${scan.cardNumber}
+                  </span>
+                  <span class="text-xs text-gray-500">
+                    <i class="fas fa-clock mr-1"></i>${new Date(scan.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+          `;
+        });
+        
+        recentScansContainer.innerHTML = html;
+      }
+      
+      // Prefetch student data for current exam
+      async prefetchStudentData() {
+        if (!currentExam) {
+          showToast('No exam selected', 'error');
+          return;
+        }
+        
+        showToast('Prefetching student data...', 'info');
+        
+        try {
+          // Get all students registered for this exam
+          const registeredStudents = await getStudentsForExam(currentExam.courseCode);
+          
+          let cachedCount = 0;
+          for (const student of registeredStudents) {
+            if (this.cacheStudent(student)) {
+              cachedCount++;
+            }
+          }
+          
+          showToast(`Prefetched ${cachedCount} students for offline use`, 'success');
+          this.updateUIFromCache();
+        } catch (error) {
+          console.error('Error prefetching student data:', error);
+          showToast('Error prefetching student data', 'error');
+        }
+      }
+      
+      // Clear scan cache
+      clearScanCache() {
+        if (confirm('Clear all cached student data? This will remove all offline student information.')) {
+          // Clear student cache
+          const keysToRemove = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key.startsWith('student_') || key === 'student_index') {
+              keysToRemove.push(key);
+            }
+          }
+          
+          keysToRemove.forEach(key => localStorage.removeItem(key));
+          
+          showToast('Student cache cleared', 'success');
+          this.updateUIFromCache();
+        }
+      }
+      
+      // Clear all offline cache
+      clearAllOfflineCache() {
+        if (confirm('Clear ALL offline cache including attendance and photos?')) {
+          localStorage.removeItem(this.OFFLINE_ATTENDANCE_KEY);
+          localStorage.removeItem(this.OFFLINE_PHOTOS_KEY);
+          localStorage.removeItem(this.OFFLINE_SCANS_KEY);
+          
+          // Clear student cache
+          this.clearScanCache();
+          
+          showToast('All offline cache cleared', 'success');
+          this.updateUIFromCache();
+          this.updatePendingCount();
+        }
+      }
+    }
+    
+    // Instantiate ScanCacheSystem AFTER the class definition
+    let scanCache = new ScanCacheSystem();
+    
+    // ================= MODAL FUNCTIONS =================
+    
+    function openCameraModal() {
+      document.getElementById('cameraModal').style.display = 'block';
+      startCamera();
+    }
+    
+    function closeCameraModal() {
+      document.getElementById('cameraModal').style.display = 'none';
+      stopCamera();
+    }
+    
+    function openUploadModal() {
+      document.getElementById('uploadModal').style.display = 'block';
+    }
+    
+    function closeUploadModal() {
+      document.getElementById('uploadModal').style.display = 'none';
+    }
+    
+    function openFileModal() {
+      document.getElementById('fileModal').style.display = 'block';
+      listFiles();
+    }
+    
+    function closeFileModal() {
+      document.getElementById('fileModal').style.display = 'none';
+    }
+    
+    function showOfflineCacheModal() {
+      const modal = document.getElementById('offlineCacheModal');
+      modal.style.display = 'block';
+      updateOfflineCacheModal();
+    }
+    
+    function closeOfflineCacheModal() {
+      document.getElementById('offlineCacheModal').style.display = 'none';
+    }
+    
+    function updateOfflineCacheModal() {
+      const index = scanCache.getStudentIndex();
+      const pendingAttendance = scanCache.getPendingAttendance().length;
+      const pendingPhotos = scanCache.getCachedPhotos().filter(p => !p.synced).length;
+      const totalPending = pendingAttendance + pendingPhotos;
+      
+      // Update counts
+      document.getElementById('cachedStudentsCount').textContent = index.length;
+      document.getElementById('pendingAttendance').textContent = pendingAttendance;
+      document.getElementById('pendingPhotos').textContent = pendingPhotos;
+      document.getElementById('totalPending').textContent = totalPending;
+      
+      // Update cache age
+      if (index.length > 0) {
+        const oldest = Math.min(...index.map(s => s.timestamp));
+        const age = Math.floor((Date.now() - oldest) / (1000 * 60 * 60));
+        document.getElementById('studentsCacheAge').textContent = `${age} hours`;
+      } else {
+        document.getElementById('studentsCacheAge').textContent = '--';
+      }
+    }
+    
+    // ================= CAMERA FUNCTIONS =================
+    
+    function startCamera() {
+      if (typeof Camera !== 'undefined') {
+        return;
+      }
+      
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        const constraints = {
+          video: {
+            facingMode: currentCamera,
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          }
+        };
+        
+        navigator.mediaDevices.getUserMedia(constraints)
+          .then(function(stream) {
+            cameraStream = stream;
+            const preview = document.getElementById('cameraPreview');
+            preview.innerHTML = '<video autoplay playsinline></video>';
+            const video = preview.querySelector('video');
+            video.srcObject = stream;
+            video.play();
+          })
+          .catch(function(error) {
+            console.error('Camera error:', error);
+            showToast('Camera error: ' + error.message, 'error');
+          });
+      } else {
+        showToast('Camera not available on this device', 'error');
+      }
+    }
+    
+    function stopCamera() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+      }
+    }
+    
+    function switchCamera() {
+      currentCamera = currentCamera === 'back' ? 'front' : 'back';
+      stopCamera();
+      startCamera();
+    }
+    
+    function capturePhoto() {
+      if (typeof Camera !== 'undefined') {
+        const options = {
+          quality: 80,
+          destinationType: Camera.DestinationType.DATA_URL,
+          sourceType: Camera.PictureSourceType.CAMERA,
+          encodingType: Camera.EncodingType.JPEG,
+          correctOrientation: true,
+          saveToPhotoAlbum: false,
+          cameraDirection: currentCamera === 'front' ? Camera.Direction.FRONT : Camera.Direction.BACK
+        };
+        
+        navigator.camera.getPicture(onCameraSuccess, onCameraError, options);
+      } else {
+        const preview = document.getElementById('cameraPreview');
+        const video = preview.querySelector('video');
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        
+        const imageData = canvas.toDataURL('image/jpeg');
+        onCameraSuccess(imageData);
+      }
+    }
+    
+    function onCameraSuccess(imageData) {
+      showToast('Photo captured successfully', 'success');
+      
+      const photoData = {
+        studentId: currentStudent ? currentStudent.uid : null,
+        studentName: currentStudent ? currentStudent.fullname : 'Unknown',
+        registrationNumber: currentStudent ? currentStudent.registrationNumber : null,
+        examCode: currentExam ? currentExam.courseCode : null,
+        timestamp: new Date().toISOString(),
+        invigilatorId: currentInvigilator.uid,
+        invigilatorName: currentInvigilator.fullname
+      };
+      
+      // Convert imageData if it's a Data URL
+      if (imageData.startsWith('data:')) {
+        const base64Data = imageData.split(',')[1];
+        photoData.photo = base64Data;
+      } else {
+        photoData.photo = imageData;
+      }
+      
+      // Cache the photo
+      const photoId = scanCache.cachePhoto(photoData);
+      
+      if (photoId) {
+        showToast('Photo cached for offline use', 'success');
+      }
+      
+      if (currentStudent) {
+        displayStudentPhoto(imageData);
+      }
+      
+      closeCameraModal();
+    }
+    
+    function onCameraError(message) {
+      console.error('Camera failed: ' + message);
+      showToast('Camera failed: ' + message, 'error');
+    }
+    
+    // ================= FILE FUNCTIONS =================
+    
+    function chooseFileFromGallery() {
+      if (typeof Camera !== 'undefined') {
+        const options = {
+          quality: 80,
+          destinationType: Camera.DestinationType.DATA_URL,
+          sourceType: Camera.PictureSourceType.PHOTOLIBRARY,
+          encodingType: Camera.EncodingType.JPEG,
+          correctOrientation: true
+        };
+        
+        navigator.camera.getPicture(function(imageData) {
+          showToast('Image selected from gallery', 'success');
+          processSelectedFile(imageData, 'image/jpeg');
+        }, onCameraError, options);
+      } else {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = function(e) {
+          const file = e.target.files[0];
+          if (file) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+              processSelectedFile(e.target.result, file.type);
+            };
+            reader.readAsDataURL(file);
+          }
+        };
+        input.click();
+      }
+    }
+    
+    function chooseFile() {
+      if (typeof cordova !== 'undefined' && cordova.plugins && cordova.plugins.fileChooser) {
+        cordova.plugins.fileChooser.open({}, 
+          function(uri) {
+            showToast('File selected: ' + uri, 'success');
+            openFile(uri);
+          },
+          function(error) {
+            console.error('File chooser error:', error);
+            showToast('Error choosing file: ' + error, 'error');
+          }
+        );
+      } else {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.pdf,.doc,.docx,.jpg,.jpeg,.png,.txt';
+        input.onchange = function(e) {
+          const file = e.target.files[0];
+          if (file) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+              processSelectedFile(e.target.result, file.type, file.name);
+            };
+            reader.readAsDataURL(file);
+          }
+        };
+        input.click();
+      }
+    }
+    
+    function processSelectedFile(data, type, name = 'file') {
+      console.log('File selected:', { type, name, size: data.length });
+      
+      if (currentStudent) {
+        // Cache the file with student association
+        const fileData = {
+          studentId: currentStudent.uid,
+          studentName: currentStudent.fullname,
+          filename: name,
+          type: type,
+          data: data,
+          timestamp: Date.now(),
+          offline: !scanCache.isOnline
+        };
+        
+        // Save to localStorage
+        const files = JSON.parse(localStorage.getItem('student_files') || '[]');
+        files.push(fileData);
+        localStorage.setItem('student_files', JSON.stringify(files));
+        
+        showToast(`File cached for ${currentStudent.fullname}`, 'success');
+      } else {
+        showToast(`File selected: ${name}`, 'success');
+      }
+      
+      closeUploadModal();
+    }
+    
+    function openCameraForDocument() {
+      closeUploadModal();
+      openCameraModal();
+    }
+    
+    function browseFiles() {
+      chooseFile();
+    }
+    
+    function listFiles() {
+      const fileList = document.getElementById('fileList');
+      fileList.innerHTML = '<div class="p-4 text-center text-gray-500">Loading files...</div>';
+      
+      setTimeout(() => {
+        const files = [
+          { name: 'exam_rules.pdf', size: '2.4 MB', type: 'pdf' },
+          { name: 'student_list.xlsx', size: '1.8 MB', type: 'excel' },
+          { name: 'attendance_sheet.docx', size: '1.2 MB', type: 'word' },
+          { name: 'exam_venue.jpg', size: '3.5 MB', type: 'image' }
+        ];
+        
+        fileList.innerHTML = '';
+        files.forEach(file => {
+          const fileItem = document.createElement('div');
+          fileItem.className = 'file-item';
+          fileItem.innerHTML = `
+            <i class="fas fa-file-${file.type} file-icon"></i>
+            <div class="file-info">
+              <div class="file-name">${file.name}</div>
+              <div class="file-size">${file.size}</div>
+            </div>
+          `;
+          fileItem.onclick = () => {
+            showToast(`Selected: ${file.name}`, 'success');
+            closeFileModal();
+          };
+          fileList.appendChild(fileItem);
+        });
+      }, 1000);
+    }
+    
+    function openFile(fileUri) {
+      if (typeof cordova !== 'undefined' && cordova.plugins.fileOpener2) {
+        cordova.plugins.fileOpener2.open(
+          fileUri,
+          null,
+          function() {
+            showToast('File opened successfully', 'success');
+          },
+          function(error) {
+            console.error('Error opening file:', error);
+            showToast('Error opening file', 'error');
+          }
+        );
+      } else {
+        showToast('File selected: ' + fileUri, 'info');
+      }
+    }
+    
+    // ================= STUDENT FUNCTIONS =================
+    
+    function takePhotoForStudent() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      openCameraModal();
+    }
+    
+    function displayStudentPhoto(imageData) {
+      const photoContainer = document.getElementById('studentPhotoContainer');
+      const photo = document.getElementById('studentPhoto');
+      
+      let src = imageData;
+      if (!imageData.startsWith('data:')) {
+        src = 'data:image/jpeg;base64,' + imageData;
+      }
+      
+      photo.src = src;
+      photo.classList.remove('hidden');
+      
+      const button = photoContainer.querySelector('button');
+      if (button) button.classList.add('hidden');
+      
+      document.getElementById('studentPhotoSection').classList.remove('hidden');
+    }
+    
+    function attachStudentDocument() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      openUploadModal();
+    }
+    
+    function checkDeviceInfo() {
+      if (typeof device !== 'undefined') {
+        let info = `Platform: ${device.platform}\n`;
+        info += `Version: ${device.version}\n`;
+        info += `Model: ${device.model}\n`;
+        info += `Cordova: ${device.cordova}`;
+        
+        showToast(info, 'info');
+      } else {
+        showToast('Not running in Cordova/Voltbuilder environment', 'info');
+      }
+    }
+    
+    // ================= SCANNING FUNCTIONS =================
+    
+    function initRFIDScanner() {
+      let cardNumber = '';
+      let lastKeyTime = Date.now();
+      const RFID_TIMEOUT = 100; // ms between RFID card characters
+      
+      document.addEventListener('keydown', function(event) {
+        if (document.activeElement.id === 'manualCardInput') {
+          return;
+        }
+        
+        const now = Date.now();
+        
+        // Reset buffer if too much time has passed
+        if (now - lastKeyTime > RFID_TIMEOUT * 3) {
+          cardNumber = '';
+        }
+        
+        lastKeyTime = now;
+        
+        // Handle Enter key (RFID card read complete)
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (cardNumber.length > 5) { // Minimum length for RFID card
+            processCardScan(cardNumber.trim());
+            // Visual feedback
+            document.getElementById('manualCardInput').placeholder = `Scanned: ${cardNumber}`;
+            setTimeout(() => {
+              document.getElementById('manualCardInput').placeholder = 'Enter card number (refId)';
+            }, 1000);
+          }
+          cardNumber = '';
+        } 
+        // Append alphanumeric characters to buffer
+        else if (event.key.length === 1 && /^[a-zA-Z0-9]$/.test(event.key)) {
+          cardNumber += event.key;
+        }
+      });
+      
+      // Also listen for serial port if using Cordova/Voltbuilder
+      if (typeof serial !== 'undefined') {
+        initSerialRFID();
+      }
+    }
+    
+    // For USB/Serial RFID readers
+    function initSerialRFID() {
+      if (typeof serial !== 'undefined') {
+        serial.requestPermission(
+          function() {
+            serial.open(
+              { baudRate: 9600 },
+              function() {
+                serial.registerReadCallback(
+                  function(data) {
+                    const cardNumber = new TextDecoder().decode(data).trim();
+                    if (cardNumber) {
+                      processCardScan(cardNumber);
+                    }
+                  }
+                );
+              },
+              function(error) {
+                console.log('Failed to open serial port: ' + error);
+              }
+            );
+          },
+          function(error) {
+            console.log('Failed to get serial permission: ' + error);
+          }
+        );
+      }
+    }
+    
+    async function processCardScan(cardNumber) {
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      loadingOverlay.classList.remove('hidden');
+      
+      try {
+        console.log('Processing card scan:', cardNumber);
+        
+        let student = null;
+        let fromCache = false;
+        
+        // Try cache first
+        if (!scanCache.isOnline) {
+          student = scanCache.findStudentByCard(cardNumber);
+          if (student) {
+            fromCache = true;
+            student = scanCache.getCachedStudent(student.uid);
+          }
+        }
+        
+        // If not in cache or online, try Firebase
+        if (!student && scanCache.isOnline) {
+          student = await getStudentByCardNumber(cardNumber);
+          if (student) {
+            // Cache for future offline use
+            scanCache.cacheStudent(student);
+          }
+        }
+        
+        if (!student) {
+          showToast('Student not found with this card number', 'error');
+          loadingOverlay.classList.add('hidden');
+          return;
+        }
+        
+        currentStudent = student;
+        displayStudentDetails(student, fromCache);
+        
+        document.getElementById('studentPhotoSection').classList.remove('hidden');
+        
+        // Check registration if online
+        let isRegistered = false;
+        if (scanCache.isOnline) {
+          const studentCourses = await getStudentCourses(student.uid);
+          isRegistered = checkExamRegistration(studentCourses, currentExam);
+        }
+        
+        if (!isRegistered && scanCache.isOnline) {
+          showToast('Student is not registered for this exam', 'warning');
+        } else if (scanCache.isOnline) {
+          showToast(`Student found: ${student.fullname}. Registered for exam.`, 'success');
+        } else {
+          showToast(`Student found in cache: ${student.fullname}`, 'success');
+        }
+        
+        addRecentScan(student, isRegistered, fromCache);
+        
+      } catch (error) {
+        console.error('Error processing card scan:', error);
+        showToast('Error processing scan: ' + error.message, 'error');
+      } finally {
+        loadingOverlay.classList.add('hidden');
+      }
+    }
+    
+    function displayStudentDetails(student, fromCache = false) {
+      const studentDetails = document.getElementById('studentDetails');
+      const studentActions = document.getElementById('studentActions');
+      const studentCacheStatus = document.getElementById('studentCacheStatus');
+      
+      if (fromCache && studentCacheStatus) {
+        studentCacheStatus.classList.remove('hidden');
+      } else if (studentCacheStatus) {
+        studentCacheStatus.classList.add('hidden');
+      }
+      
+      studentDetails.innerHTML = `
+        <div class="text-left">
+          <div class="flex items-center mb-4">
+            <div class="w-16 h-16 rounded-full bg-blue-100 flex items-center justify-center overflow-hidden mr-4">
+              ${student.profilePic ? 
+                `<img src="${student.profilePic}" alt="${student.fullname}" class="w-full h-full object-cover">` :
+                `<i class="fas fa-user text-blue-600 text-2xl"></i>`
+              }
+            </div>
+            <div>
+              <h3 class="font-bold text-gray-800 text-lg">${student.fullname}</h3>
+              <p class="text-gray-600">${student.registrationNumber}</p>
+              ${fromCache ? 
+                '<p class="text-xs text-gray-500 mt-1"><i class="fas fa-database mr-1"></i>Loaded from cache</p>' : 
+                ''
+              }
+            </div>
+          </div>
+          
+          <div class="space-y-2">
+            <div class="flex justify-between">
+              <span class="text-gray-600">Level:</span>
+              <span class="font-medium">${student.level} Level</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-gray-600">Faculty:</span>
+              <span class="font-medium">${student.faculty || 'N/A'}</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-gray-600">Department:</span>
+              <span class="font-medium">${student.department || 'N/A'}</span>
+            </div>
+            <div class="flex justify-between">
+              <span class="text-gray-600">Card Number:</span>
+              <span class="font-mono font-medium">${student.refId}</span>
+            </div>
+          </div>
+        </div>
+      `;
+      
+      studentActions.classList.remove('hidden');
+      
+      // Update save offline button text
+      const saveOfflineBtn = document.getElementById('saveOfflineBtn');
+      if (saveOfflineBtn) {
+        if (fromCache) {
+          saveOfflineBtn.innerHTML = '<i class="fas fa-check mr-2"></i>Already Cached';
+          saveOfflineBtn.disabled = true;
+          saveOfflineBtn.className = 'w-full bg-gray-600 hover:bg-gray-700 text-white py-3 rounded-lg font-medium flex items-center justify-center';
+        } else {
+          saveOfflineBtn.innerHTML = '<i class="fas fa-save mr-2"></i>Save for Offline';
+          saveOfflineBtn.disabled = false;
+          saveOfflineBtn.className = 'w-full btn-offline py-3 rounded-lg font-medium flex items-center justify-center';
+        }
+      }
+    }
+    
+    async function recordTimeIn() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      
+      try {
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        loadingOverlay.classList.remove('hidden');
+        
+        const attendanceData = {
+          studentId: currentStudent.uid,
+          studentName: currentStudent.fullname,
+          registrationNumber: currentStudent.registrationNumber,
+          examCode: currentExam.courseCode,
+          examTitle: currentExam.courseTitle,
+          timeIn: new Date().toISOString(),
+          invigilatorId: currentInvigilator.uid,
+          invigilatorName: currentInvigilator.fullname,
+          timestamp: Date.now()
+        };
+        
+        let success = false;
+        
+        if (scanCache.isOnline) {
+          // Save directly to Firebase
+          const attendanceRef = db.ref('attendances').push();
+          await attendanceRef.set(attendanceData);
+          success = true;
+        } else {
+          // Cache for offline sync
+          const attendanceId = scanCache.cacheAttendance(attendanceData);
+          success = !!attendanceId;
+        }
+        
+        if (success) {
+          await updateAttendanceCount();
+          showToast(`Time in recorded for ${currentStudent.fullname}`, 'success');
+          updateRecentScanStatus(currentStudent.uid, 'signed-in');
+          
+          if (!scanCache.isOnline) {
+            showToast('Attendance cached for offline sync', 'info');
+          }
+        }
+        
+        loadingOverlay.classList.add('hidden');
+      } catch (error) {
+        console.error('Error recording time in:', error);
+        showToast('Error recording time in: ' + error.message, 'error');
+        loadingOverlay.classList.add('hidden');
+      }
+    }
+    
+    async function viewStudentCourses() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      
+      try {
+        const courses = await getStudentCourses(currentStudent.uid);
+        
+        if (courses.length === 0) {
+          showToast('Student has no registered courses', 'info');
+          return;
+        }
+        
+        let coursesHTML = '<div class="space-y-2">';
+        courses.forEach(course => {
+          const isCurrentExam = currentExam && 
+            course.courseCode === currentExam.courseCode;
+          
+          coursesHTML += `
+            <div class="p-3 rounded-lg ${isCurrentExam ? 'bg-green-50 border border-green-200' : 'bg-gray-50'}">
+              <div class="flex justify-between items-start">
+                <div>
+                  <p class="font-medium ${isCurrentExam ? 'text-green-800' : 'text-gray-800'}">
+                    ${course.courseCode}
+                  </p>
+                  <p class="text-sm text-gray-600">${course.courseTitle}</p>
+                </div>
+                ${isCurrentExam ? 
+                  '<span class="px-2 py-1 text-xs bg-green-100 text-green-800 rounded">Current</span>' : 
+                  ''
+                }
+              </div>
+            </div>
+          `;
+        });
+        coursesHTML += '</div>';
+        
+        const studentDetails = document.getElementById('studentDetails');
+        studentDetails.innerHTML += `
+          <div class="mt-6 pt-6 border-t">
+            <h4 class="font-medium text-gray-700 mb-3">Registered Courses</h4>
+            ${coursesHTML}
+          </div>
+        `;
+        
+      } catch (error) {
+        console.error('Error viewing student courses:', error);
+        showToast('Error loading courses: ' + error.message, 'error');
+      }
+    }
+    
+    function addRecentScan(student, isRegistered, fromCache = false) {
+      const scan = {
+        id: student.uid,
+        name: student.fullname,
+        regNumber: student.registrationNumber,
+        cardNumber: student.refId,
+        time: new Date().toLocaleTimeString(),
+        isRegistered: isRegistered,
+        status: 'scanned',
+        timestamp: Date.now(),
+        offline: fromCache || !scanCache.isOnline
+      };
+      
+      // Cache the scan
+      scanCache.cacheScan(scan);
+      
+      // Update display
+      const recentScans = scanCache.getCachedScans();
+      scanCache.displayRecentScans(recentScans.slice(0, 5));
+    }
+    
+    function updateRecentScanStatus(studentId, status) {
+      const scans = scanCache.getCachedScans();
+      const scan = scans.find(s => s.id === studentId);
+      if (scan) {
+        scan.status = status;
+        scanCache.cacheScan(scan); // Update cache
+        scanCache.displayRecentScans(scans.slice(0, 5));
+      }
+    }
+    
+    async function updateAttendanceCount() {
+      try {
+        if (!currentExam) return;
+        
+        let count = 0;
+        
+        if (scanCache.isOnline) {
+          const courseCodeClean = currentExam.courseCode.replace(/\s+/g, '_').toLowerCase();
+          const attendanceNode = `${courseCodeClean}_attendances`;
+          
+          const attendanceRef = db.ref(attendanceNode);
+          const snapshot = await attendanceRef.get();
+          
+          if (snapshot.exists()) {
+            snapshot.forEach(() => count++);
+          }
+        } else {
+          // Count from offline cache
+          const pendingAttendance = scanCache.getPendingAttendance();
+          count = pendingAttendance.filter(a => a.examCode === currentExam.courseCode).length;
+        }
+        
+        document.getElementById('attendanceCount').textContent = count;
+        
+        // Update cache status
+        const attendanceCacheStatus = document.getElementById('attendanceCacheStatus');
+        if (attendanceCacheStatus) {
+          if (!scanCache.isOnline) {
+            attendanceCacheStatus.textContent = `${count} cached offline`;
+            attendanceCacheStatus.className = 'text-xs text-gray-500 mt-1';
+          } else {
+            attendanceCacheStatus.textContent = '';
+          }
+        }
+      } catch (error) {
+        console.error('Error updating attendance count:', error);
+      }
+    }
+    
+    function scanManualCard() {
+      const cardInput = document.getElementById('manualCardInput');
+      const cardNumber = cardInput.value.trim();
+      
+      if (!cardNumber) {
+        showToast('Please enter a card number', 'error');
+        return;
+      }
+      
+      processCardScan(cardNumber);
+      cardInput.value = '';
+      cardInput.focus();
+    }
+    
+    function saveStudentOffline() {
+      if (!currentStudent) {
+        showToast('No student selected', 'error');
+        return;
+      }
+      
+      const success = scanCache.cacheStudent(currentStudent);
+      if (success) {
+        showToast('Student saved for offline use', 'success');
+        scanCache.updateUIFromCache();
+        
+        // Update button
+        const saveOfflineBtn = document.getElementById('saveOfflineBtn');
+        if (saveOfflineBtn) {
+          saveOfflineBtn.innerHTML = '<i class="fas fa-check mr-2"></i>Already Cached';
+          saveOfflineBtn.disabled = true;
+          saveOfflineBtn.className = 'w-full bg-gray-600 hover:bg-gray-700 text-white py-3 rounded-lg font-medium flex items-center justify-center';
+        }
+      } else {
+        showToast('Error saving student for offline use', 'error');
+      }
+    }
+    
+    function showOfflineScans() {
+      const scans = scanCache.getCachedScans();
+      if (scans.length === 0) {
+        showToast('No offline scans found', 'info');
+        return;
+      }
+      
+      // Create a simple modal to show all scans
+      const modal = document.createElement('div');
+      modal.className = 'modal';
+      modal.innerHTML = `
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2 class="text-lg font-semibold text-gray-800">Offline Scan History</h2>
+            <button onclick="this.parentElement.parentElement.remove()" class="text-gray-400 hover:text-gray-600">
+              <i class="fas fa-times"></i>
+            </button>
+          </div>
+          <div class="modal-body">
+            <div class="space-y-3 max-h-96 overflow-y-auto">
+              ${scans.map(scan => `
+                <div class="p-3 bg-gray-50 rounded-lg">
+                  <div class="flex justify-between items-center">
+                    <div>
+                      <p class="font-medium text-gray-800">${scan.name}</p>
+                      <p class="text-sm text-gray-600">${scan.regNumber}</p>
+                    </div>
+                    <span class="text-xs text-gray-500">
+                      ${new Date(scan.timestamp).toLocaleString()}
+                    </span>
+                  </div>
+                  <div class="mt-2 flex items-center">
+                    <span class="text-xs text-gray-500 mr-3">
+                      <i class="fas fa-id-card mr-1"></i>${scan.cardNumber}
+                    </span>
+                    <span class="text-xs px-2 py-1 rounded ${
+                      scan.status === 'signed-in' ? 'bg-green-100 text-green-800' : 
+                      scan.offline ? 'bg-gray-100 text-gray-800' : 
+                      'bg-blue-100 text-blue-800'
+                    }">
+                      ${scan.status === 'signed-in' ? 'Signed In' : 
+                        scan.offline ? 'Offline' : 'Scanned'}
+                    </span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      
+      document.body.appendChild(modal);
+      modal.style.display = 'block';
+    }
+    
+    function showOfflineAttendance() {
+      const pending = scanCache.getPendingAttendance();
+      const examAttendance = pending.filter(a => a.examCode === currentExam.courseCode);
+      
+      if (examAttendance.length === 0) {
+        showToast('No offline attendance records', 'info');
+        return;
+      }
+      
+      const modal = document.createElement('div');
+      modal.className = 'modal';
+      modal.innerHTML = `
+        <div class="modal-content">
+          <div class="modal-header">
+            <h2 class="text-lg font-semibold text-gray-800">Offline Attendance</h2>
+            <button onclick="this.parentElement.parentElement.remove()" class="text-gray-400 hover:text-gray-600">
+              <i class="fas fa-times"></i>
+            </button>
+          </div>
+          <div class="modal-body">
+            <p class="text-sm text-gray-600 mb-4">${examAttendance.length} records pending sync</p>
+            <div class="space-y-3 max-h-96 overflow-y-auto">
+              ${examAttendance.map(record => `
+                <div class="p-3 bg-gray-50 rounded-lg">
+                  <div class="flex justify-between items-center">
+                    <div>
+                      <p class="font-medium text-gray-800">${record.studentName}</p>
+                      <p class="text-sm text-gray-600">${record.registrationNumber}</p>
+                    </div>
+                    <span class="text-xs text-gray-500">
+                      ${new Date(record.timeIn).toLocaleTimeString()}
+                    </span>
+                  </div>
+                  <p class="text-xs text-gray-500 mt-1">
+                    <i class="fas fa-clock mr-1"></i>
+                    ${new Date(record.timestamp).toLocaleString()}
+                  </p>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      
+      document.body.appendChild(modal);
+      modal.style.display = 'block';
+    }
+    
+    function forceSync() {
+      if (!scanCache.isOnline) {
+        showToast('Cannot sync while offline', 'warning');
+        return;
+      }
+      scanCache.syncPendingData();
+    }
+    
+    function syncPendingItems() {
+      forceSync();
+    }
+    
+    function prefetchStudentData() {
+      scanCache.prefetchStudentData();
+    }
+    
+    function clearOfflineCache() {
+      scanCache.clearAllOfflineCache();
+    }
+    
+    function clearScanCache() {
+      scanCache.clearScanCache();
+    }
+    
+    // ================= INITIALIZATION =================
+    
+    document.addEventListener('DOMContentLoaded', async function() {
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      loadingOverlay.classList.remove('hidden');
+      
+      try {
+        console.log('Starting page initialization...');
+        
+        await waitForAuth();
+        const session = checkSession();
+        
+        if (!session.valid) {
+          showToast(session.reason || 'Session expired. Please login again.', 'error');
+          setTimeout(() => {
+            window.location.href = '../index.html';
+          }, 2000);
+          return;
+        }
+        
+        const accessCheck = await checkInvigilatorAccess();
+        if (!accessCheck.success) {
+          showToast('Access denied: ' + accessCheck.error, 'error');
+          setTimeout(() => {
+            window.location.href = '../index.html';
+          }, 2000);
+          return;
+        }
+        
+        currentInvigilator = accessCheck.user;
+        currentExam = session.currentExam;
+        
+        if (!currentExam) {
+          showToast('No exam selected. Redirecting to profile...', 'error');
+          setTimeout(() => {
+            window.location.href = 'profile.html';
+          }, 2000);
+          return;
+        }
+        
+        console.log('User authenticated:', currentInvigilator.fullname, 'Role:', currentInvigilator.role);
+        
+        // Update UI
+        document.getElementById('headerName').textContent = currentInvigilator.fullname;
+        document.getElementById('currentExamIndicator').textContent = `Current: ${currentExam.courseCode}`;
+        document.getElementById('examCourseCode').textContent = currentExam.courseCode;
+        document.getElementById('examCourseTitle').textContent = currentExam.courseTitle;
+        document.getElementById('examDate').textContent = currentExam.date;
+        document.getElementById('examTime').textContent = currentExam.time;
+        document.getElementById('examVenue').textContent = currentExam.venue || 'Not specified';
+        
+        initRFIDScanner();
+        await updateAttendanceCount();
+        
+        document.getElementById('manualCardInput').addEventListener('keypress', function(e) {
+          if (e.key === 'Enter') scanManualCard();
+        });
+        
+        // Load cached scans
+        const cachedScans = scanCache.getCachedScans();
+        scanCache.displayRecentScans(cachedScans.slice(0, 5));
+        
+        // Update cache UI
+        scanCache.updateUIFromCache();
+        
+        loadingOverlay.classList.add('hidden');
+        
+      } catch (error) {
+        console.error('Error initializing scan page:', error);
+        showToast('Error loading page: ' + error.message, 'error');
+        loadingOverlay.classList.add('hidden');
+        
+        setTimeout(() => {
+          window.location.href = '../index.html';
+        }, 3000);
+      }
+    });
+    
+    // ================= HELPER FUNCTIONS =================
+    
+    // Firebase helper functions
+    async function getStudentByCardNumber(cardNumber) {
+      try {
+        const studentsRef = db.ref('users');
+        const snapshot = await studentsRef.orderByChild('refId').equalTo(cardNumber).get();
+        
+        if (snapshot.exists()) {
+          const student = snapshot.val();
+          const uid = Object.keys(student)[0];
+          return { ...student[uid], uid };
+        }
+        return null;
+      } catch (error) {
+        console.error('Error getting student by card:', error);
+        throw error;
+      }
+    }
+    
+    async function getStudentCourses(studentId) {
+      try {
+        const coursesRef = db.ref(`student_courses/${studentId}`);
+        const snapshot = await coursesRef.get();
+        
+        if (snapshot.exists()) {
+          return Object.values(snapshot.val());
+        }
+        return [];
+      } catch (error) {
+        console.error('Error getting student courses:', error);
+        throw error;
+      }
+    }
+    
+    function checkExamRegistration(studentCourses, exam) {
+      if (!studentCourses || !exam) return false;
+      return studentCourses.some(course => 
+        course.courseCode === exam.courseCode &&
+        course.academicYear === exam.academicYear &&
+        course.semester === exam.semester
+      );
+    }
+    
+    async function getStudentsForExam(examCode) {
+      try {
+        const studentsRef = db.ref('users');
+        const snapshot = await studentsRef.orderByChild('role').equalTo('student').get();
+        
+        const students = [];
+        if (snapshot.exists()) {
+          snapshot.forEach(child => {
+            const student = child.val();
+            student.uid = child.key;
+            students.push(student);
+          });
+        }
+        
+        // Filter students registered for this exam
+        const registeredStudents = [];
+        for (const student of students) {
+          const courses = await getStudentCourses(student.uid);
+          if (courses.some(course => course.courseCode === examCode)) {
+            registeredStudents.push(student);
+          }
+        }
+        
+        return registeredStudents;
+      } catch (error) {
+        console.error('Error getting students for exam:', error);
+        throw error;
+      }
+    }
+    
+    async function createAttendanceRecord(student, action, invigilator) {
+      const attendanceData = {
+        studentId: student.uid,
+        studentName: student.fullname,
+        registrationNumber: student.registrationNumber,
+        examCode: currentExam.courseCode,
+        examTitle: currentExam.courseTitle,
+        [action === 'timein' ? 'timeIn' : 'timeOut']: new Date().toISOString(),
+        invigilatorId: invigilator.uid,
+        invigilatorName: invigilator.fullname,
+        timestamp: Date.now()
+      };
+      
+      const attendanceRef = db.ref('attendances').push();
+      await attendanceRef.set(attendanceData);
+      return attendanceData;
+    }
+    
+    // Toast function
+    function showToast(message, type = 'info') {
+      const toastContainer = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      toast.className = `toast toast-${type}`;
+      toast.innerHTML = `
+        <div class="flex items-center">
+          <i class="fas fa-${getToastIcon(type)} mr-2"></i>
+          <span>${message}</span>
+        </div>
+      `;
+      
+      toastContainer.appendChild(toast);
+      
+      // Remove toast after 5 seconds
+      setTimeout(() => {
+        toast.remove();
+      }, 5000);
+    }
+    
+    function getToastIcon(type) {
+      switch(type) {
+        case 'success': return 'check-circle';
+        case 'error': return 'exclamation-circle';
+        case 'warning': return 'exclamation-triangle';
+        case 'info': return 'info-circle';
+        default: return 'info-circle';
+      }
+    }
+    
+    // Toggle user menu
+    function toggleMenu() {
+      const menu = document.getElementById('userMenu');
+      menu.classList.toggle('hidden');
+    }
+    
+    // Logout function
+    function logout() {
+      firebase.auth().signOut().then(() => {
+        localStorage.removeItem('userSession');
+        localStorage.removeItem('currentExam');
+        showToast('Logged out successfully', 'success');
+        setTimeout(() => {
+          window.location.href = '../index.html';
+        }, 1000);
+      });
+    }
+    
+    // Close modals when clicking outside
+    window.onclick = function(event) {
+      const modals = document.querySelectorAll('.modal');
+      modals.forEach(modal => {
+        if (event.target === modal) {
+          modal.style.display = 'none';
+        }
+      });
+      
+      // Close user menu if clicking outside
+      const userMenu = document.getElementById('userMenu');
+      const userMenuButton = document.querySelector('[onclick="toggleMenu()"]');
+      if (userMenu && !userMenu.contains(event.target) && !userMenuButton.contains(event.target)) {
+        userMenu.classList.add('hidden');
+      }
+    };
+
+    window.toggleMenu = function() {
+      try {
+        const menu = document.getElementById('userMenu');
+        if (menu) menu.classList.toggle('hidden');
+      } catch (error) {
+        console.error('Error in toggleMenu:', error);
+      }
+    };
+  </script>
+</body>
+</html>
